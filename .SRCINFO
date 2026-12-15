@@ -12,6 +12,6 @@ pkgbase = cpupower-gtk
 	depends = libadwaita>=1.6
 	depends = cpupower
 	source = cpupower-gtk-1.0.7-1.tar.gz::https://github.com/marleylinux/cpupower-gtk/archive/refs/tags/v1.0.7-1.tar.gz
-	sha256sums = c4d0b5537fa9c8f786384f7158bd8c821329172223810d0432e112c917ed64ba
+	sha256sums = ba63e0e5f5cb1942271f3c08d2db9968a45aee11b0707b629efa184e2567731e
 
 pkgname = cpupower-gtk
