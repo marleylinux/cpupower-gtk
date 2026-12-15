@@ -499,6 +499,11 @@ def build_main_window(app) -> Adw.ApplicationWindow:
     # Main Application Menu
     gmenu = Gio.Menu.new()
 
+    appearance_menu = Gio.Menu.new()
+    appearance_menu.append("Dark", "app.color-scheme::dark")
+    appearance_menu.append("Light", "app.color-scheme::light")
+    appearance_menu.append("Follow System", "app.color-scheme::system")
+
     theme_menu = Gio.Menu.new()
     theme_menu.append("Adwaita Default", "app.theme-color::default")
     theme_menu.append("Ryzen Red", "app.theme-color::ryzen")
@@ -509,6 +514,7 @@ def build_main_window(app) -> Adw.ApplicationWindow:
     theme_menu.append("Noctua Brown", "app.theme-color::noctua")
 
     section_theme = Gio.Menu.new()
+    section_theme.append_submenu("Appearance", appearance_menu)
     section_theme.append_submenu("Accent Color", theme_menu)
     gmenu.append_section(None, section_theme)
 

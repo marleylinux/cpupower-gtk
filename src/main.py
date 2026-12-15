@@ -59,6 +59,7 @@ class CpupowerApp(Adw.Application):
         self._current_toast: Adw.Toast | None = None
         self.ui_settings: dict = {
             "theme": "default",
+            "color_scheme": "dark",
             "auto_switch": False,
             "ac_profile": "",
             "battery_profile": "",
@@ -85,6 +86,9 @@ class CpupowerApp(Adw.Application):
                         if k == "sidebar_expanded":
                             if isinstance(v, list):
                                 self.ui_settings[k] = [x for x in v if isinstance(x, str)]
+                        elif k == "color_scheme":
+                            if v in ("dark", "light", "system"):
+                                self.ui_settings[k] = v
                         elif k in self.ui_settings and type(v) is type(self.ui_settings[k]):
                             self.ui_settings[k] = v
             except Exception as e:
@@ -100,7 +104,7 @@ class CpupowerApp(Adw.Application):
             self.win.present()
             return
 
-        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.PREFER_DARK)
+        self._apply_color_scheme(self.ui_settings.get("color_scheme", "dark"))
 
         # Load CSS
         display = Gdk.Display.get_default()
@@ -206,6 +210,16 @@ class CpupowerApp(Adw.Application):
         action_about = Gio.SimpleAction.new("about", None)
         action_about.connect("activate", self.on_about_activated)
         self.add_action(action_about)
+
+        # Appearance (color scheme) choice action
+        initial_scheme = self.ui_settings.get("color_scheme", "dark")
+        action_scheme = Gio.SimpleAction.new_stateful(
+            "color-scheme",
+            GLib.VariantType.new("s"),
+            GLib.Variant.new_string(initial_scheme)
+        )
+        action_scheme.connect("change-state", self.on_color_scheme_changed)
+        self.add_action(action_scheme)
 
         # Theme color choice action
         initial_theme = self.ui_settings.get("theme", "default")
@@ -348,6 +362,26 @@ class CpupowerApp(Adw.Application):
 
         full_css = self.build_theme_css(color)
         self.theme_css_provider.load_from_string(full_css)
+
+    @staticmethod
+    def _apply_color_scheme(mode: str) -> None:
+        scheme_map = {
+            "dark": Adw.ColorScheme.FORCE_DARK,
+            "light": Adw.ColorScheme.FORCE_LIGHT,
+            "system": Adw.ColorScheme.DEFAULT,
+        }
+        Adw.StyleManager.get_default().set_color_scheme(
+            scheme_map.get(mode, Adw.ColorScheme.FORCE_DARK)
+        )
+
+    def on_color_scheme_changed(self, action, state) -> None:
+        mode = state.get_string()
+        if mode not in ("dark", "light", "system"):
+            mode = "dark"
+        action.set_state(GLib.Variant.new_string(mode))
+        self.ui_settings["color_scheme"] = mode
+        self._save_ui_settings()
+        self._apply_color_scheme(mode)
 
     # ── Background telemetry refresh loop ──────────────────────────────────────
 
@@ -1003,6 +1037,7 @@ class CpupowerApp(Adw.Application):
             self.applied_settings.clear()
             self.ui_settings = {
                 "theme": "default",
+                "color_scheme": "dark",
                 "auto_switch": False,
                 "ac_profile": "",
                 "battery_profile": "",
@@ -1018,6 +1053,10 @@ class CpupowerApp(Adw.Application):
             action = self.lookup_action("theme-color")
             if action:
                 action.change_state(GLib.Variant.new_string("default"))
+
+            action_scheme = self.lookup_action("color-scheme")
+            if action_scheme:
+                action_scheme.change_state(GLib.Variant.new_string("dark"))
 
             if hasattr(self, "switch_startup") and self.switch_startup:
                 self._toggling_startup = True
