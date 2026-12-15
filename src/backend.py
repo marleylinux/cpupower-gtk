@@ -166,33 +166,39 @@ def get_cpu_capabilities() -> dict:
     return caps
 
 
+def _is_cpu_offline(path: str) -> bool:
+    """Return True if path belongs to a CPU core explicitly marked offline in sysfs."""
+    m = re.match(r"^(/sys/devices/system/cpu/cpu\d+)/", path)
+    if not m:
+        return False
+    online_path = f"{m.group(1)}/online"
+    if os.path.exists(online_path):
+        try:
+            with open(online_path, "r") as f:
+                return f.read().strip() == "0"
+        except Exception:
+            pass
+    return False
+
+
 def _direct_write(pattern: str, data: str) -> bool:
-    """Directly write data to files matching pattern (requires running as root).
-    Returns True if files were found and at least one write succeeded.
+    """Directly write data to all online files matching pattern (requires root).
+    Returns True only if at least one file was found and every online target succeeded.
     """
     try:
-        paths = glob.glob(pattern)
+        paths = sorted(glob.glob(pattern))
         if not paths:
             return False
-        
-        any_success = False
+
+        wrote_any = False
+        all_success = True
         for path in paths:
-            success = False
-            for _ in range(5):
-                try:
-                    with open(path, "w") as f:
-                        f.write(data.strip() + "\n")
-                    success = True
-                    any_success = True
-                    break
-                except OSError as e:
-                    if getattr(e, 'errno', None) == 16:  # EBUSY
-                        time.sleep(0.1)
-                        continue
-                    break
-                except Exception:
-                    break
-        return any_success
+            if _is_cpu_offline(path):
+                continue
+            wrote_any = True
+            if not _write_single(path, data):
+                all_success = False
+        return wrote_any and all_success
     except Exception:
         return False
 
@@ -350,11 +356,98 @@ def write_cpupower_config(settings: dict) -> None:
     for path in SYSTEM_CONFIG_FILES:
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w") as f:
+            tmp_path = f"{path}.tmp"
+            with open(tmp_path, "w") as f:
                 f.write(content)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, path)
             log.info("Wrote system settings to %s", path)
         except Exception as e:
             log.error("Failed to write system settings to %s: %s", path, e)
+
+
+OWNER_FILE = "/etc/cpupower-gtk/owner"
+
+
+def _record_authorized_owner() -> None:
+    """Record the Polkit/sudo admin UID so boot/wake only trusts that user's config."""
+    uid_str = os.environ.get("PKEXEC_UID")
+    if not uid_str:
+        sudo_user = os.environ.get("SUDO_USER")
+        if sudo_user:
+            try:
+                import pwd
+                uid_str = str(pwd.getpwnam(sudo_user).pw_uid)
+            except Exception:
+                return
+    if not uid_str or not uid_str.isdigit():
+        return
+    try:
+        os.makedirs(os.path.dirname(OWNER_FILE), exist_ok=True)
+        tmp_path = f"{OWNER_FILE}.tmp"
+        with open(tmp_path, "w") as f:
+            f.write(uid_str + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, OWNER_FILE)
+    except Exception as e:
+        log.warning("Failed to record authorized owner UID: %s", e)
+
+
+def _get_trusted_user_homes() -> list[str]:
+    """Return home directories trusted for boot/wake settings restoration.
+
+    Prefers the UID recorded during a Polkit-authorized save (/etc/cpupower-gtk/owner),
+    falling back to admin-group accounts (wheel/sudo/adm) so unprivileged users on a
+    multi-user machine cannot inject root boot/wake settings.
+    """
+    import grp
+    import pwd
+
+    candidates: list[str] = []
+
+    # 1. Interactive sudo/pkexec caller if present
+    for env_key in ("PKEXEC_UID", "SUDO_USER"):
+        val = os.environ.get(env_key)
+        if val:
+            try:
+                entry = pwd.getpwuid(int(val)) if val.isdigit() else pwd.getpwnam(val)
+                if entry.pw_dir not in candidates:
+                    candidates.append(entry.pw_dir)
+            except Exception:
+                pass
+
+    # 2. Root-owned recorded owner UID from the last Polkit-authorized save
+    if os.path.exists(OWNER_FILE):
+        try:
+            st = os.stat(OWNER_FILE)
+            if st.st_uid == 0:
+                with open(OWNER_FILE, "r") as f:
+                    uid_txt = f.read().strip()
+                if uid_txt.isdigit():
+                    entry = pwd.getpwuid(int(uid_txt))
+                    if entry.pw_dir not in candidates:
+                        candidates.append(entry.pw_dir)
+                    return candidates
+        except Exception as e:
+            log.warning("Failed to read %s: %s", OWNER_FILE, e)
+
+    # 3. Fallback (before first save): only human accounts in admin groups
+    admin_users: set[str] = set()
+    for grp_name in ("wheel", "sudo", "adm"):
+        try:
+            admin_users.update(grp.getgrnam(grp_name).gr_mem)
+        except KeyError:
+            pass
+
+    for entry in pwd.getpwall():
+        if 1000 <= entry.pw_uid < 60000 and entry.pw_name in admin_users:
+            if entry.pw_dir not in candidates:
+                candidates.append(entry.pw_dir)
+
+    return candidates
 
 
 def apply_settings(settings: dict, save: bool = True) -> tuple[bool, str]:
@@ -521,6 +614,9 @@ def apply_settings(settings: dict, save: bool = True) -> tuple[bool, str]:
                     if not _write_single(no_turbo_path, intel_boost_val):
                         boost_ok = False
                         boost_msg = "Failed to toggle Intel no_turbo in sysfs."
+                else:
+                    boost_ok = False
+                    boost_msg = (res.stderr or res.stdout or "Failed to toggle CPU boost.").strip()
         except Exception as e:
             boost_ok = False
             boost_msg = str(e)
@@ -595,20 +691,16 @@ def apply_settings(settings: dict, save: bool = True) -> tuple[bool, str]:
             epb_ok = False
             epb_msg = str(e)
 
-    # Check overall status
-    overall_ok = cpupower_ok
+    # Check overall status (all requested hardware controls must succeed)
+    overall_ok = cpupower_ok and boost_ok and epp_ok and epb_ok
     if overall_ok:
         if save:
             write_cpupower_config(settings)
-        
-        warn_msgs = [m for m in (boost_msg, epp_msg, epb_msg) if m]
-        if warn_msgs:
-            warn_str = " | Warnings: " + " ".join(warn_msgs)
-            return True, "Settings applied." + warn_str
+            _record_authorized_owner()
         return True, "Settings applied successfully."
     else:
         msgs = [m for m in (cpupower_msg, boost_msg, epp_msg, epb_msg) if m]
-        return False, "\n".join(msgs)
+        return False, " | ".join(msgs) if msgs else "Failed to apply settings."
 
 
 def get_preset_settings(preset: str, caps: dict) -> dict:
@@ -681,29 +773,8 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--apply-saved":
         settings = {}
 
-        # 1. Try user configurations first.
-        # When running as root under systemd, HOME=/root and SUDO_USER is unset.
-        # We scan all real user homes (UID >= 1000) for settings/ui configurations.
-        import pwd
-        candidates = []
-
-        # Check env vars set by sudo/pkexec in case this is called interactively
-        for env_key in ("SUDO_USER", "PKEXEC_UID"):
-            val = os.environ.get(env_key)
-            if val:
-                try:
-                    if val.isdigit():
-                        entry = pwd.getpwuid(int(val))
-                    else:
-                        entry = pwd.getpwnam(val)
-                    candidates.insert(0, entry.pw_dir)
-                except Exception:
-                    pass
-
-        # Also scan real human user accounts (skip system users and nobody/65534)
-        for entry in pwd.getpwall():
-            if 1000 <= entry.pw_uid < 60000 and entry.pw_dir not in candidates:
-                candidates.append(entry.pw_dir)
+        # 1. Try trusted user configurations first (recorded Polkit owner or admin group).
+        candidates = _get_trusted_user_homes()
 
         caps = get_cpu_capabilities()
         for home in candidates:
@@ -788,7 +859,7 @@ if __name__ == "__main__":
                     sys.exit(1)
                 ok, msg = apply_settings(settings, save=save_to_system)
                 if ok:
-                    print("SUCCESS: Settings applied successfully.")
+                    print(f"SUCCESS: {msg}")
                     sys.exit(0)
                 else:
                     print(f"ERROR: {msg}", file=sys.stderr)
@@ -814,9 +885,9 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"WARNING: Failed to disable cpupower.service: {e}", file=sys.stderr)
 
-        # 2. Wipe config files
+        # 2. Wipe config files and recorded owner file
         wiped = []
-        for path in SYSTEM_CONFIG_FILES:
+        for path in list(SYSTEM_CONFIG_FILES) + [OWNER_FILE]:
             if os.path.exists(path):
                 try:
                     os.remove(path)
@@ -824,6 +895,12 @@ if __name__ == "__main__":
                 except Exception as e:
                     print(f"ERROR: Could not remove {path}: {e}", file=sys.stderr)
                     sys.exit(1)
+        try:
+            owner_dir = os.path.dirname(OWNER_FILE)
+            if os.path.isdir(owner_dir) and not os.listdir(owner_dir):
+                os.rmdir(owner_dir)
+        except Exception:
+            pass
         if wiped:
             print(f"SUCCESS: Wiped system config files: {', '.join(wiped)}")
         else:

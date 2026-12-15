@@ -5,7 +5,7 @@ from gi.repository import Gtk, Adw, Pango
 try:
     from main import APP_VER
 except ImportError:
-    APP_VER = "1.0.7"
+    APP_VER = "1.0.8"
 
 
 from widgets import (

@@ -47,6 +47,10 @@ systemctl daemon-reload
 echo "  -> Removing Polkit policy..."
 rm -f /usr/share/polkit-1/actions/com.marley.cpupower-gtk.policy
 
+# remove saved owner state if present
+rm -f /etc/cpupower-gtk/owner
+rmdir /etc/cpupower-gtk 2>/dev/null || true
+
 update-desktop-database -q 2>/dev/null || true
 gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true
 

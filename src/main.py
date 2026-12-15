@@ -10,7 +10,7 @@ from gi.repository import Gtk, Adw, Gdk, Gio, GLib
 
 APP_ID = "com.marley.cpupower-gtk"
 APP_NAME = "cpupower-gtk"
-APP_VER = "1.0.7"
+APP_VER = "1.0.8"
 
 import backend
 import system
@@ -31,6 +31,15 @@ def get_backend_path() -> str:
     if os.path.exists(installed_backend):
         return installed_backend
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "backend.py")
+
+
+def _format_pkexec_error(res: subprocess.CompletedProcess) -> str:
+    err = (res.stderr or res.stdout or "").strip()
+    if res.returncode in (126, 127):
+        return f"Elevation failed: {err}" if err else "Authorization cancelled."
+    if err.startswith("ERROR:"):
+        return err.removeprefix("ERROR:").strip()
+    return err or "Failed to apply settings."
 
 
 class CpupowerApp(Adw.Application):
@@ -82,14 +91,7 @@ class CpupowerApp(Adw.Application):
                 log.warning("Failed to load UI settings: %s", e)
 
     def _save_ui_settings(self):
-        try:
-            os.makedirs(os.path.dirname(self.ui_config_path), exist_ok=True)
-            tmp_path = f"{self.ui_config_path}.tmp"
-            with open(tmp_path, "w") as f:
-                json.dump(self.ui_settings, f, indent=2)
-            os.replace(tmp_path, self.ui_config_path)
-        except Exception as e:
-            log.error("Failed to save UI settings: %s", e)
+        settings_module.atomic_write_json(self.ui_config_path, self.ui_settings)
 
     # ── Application lifecycle ──────────────────────────────────────────────────
 
@@ -135,7 +137,7 @@ class CpupowerApp(Adw.Application):
         # Check if cpupower is installed
         if not backend.is_cpupower_installed():
             self.win = Adw.ApplicationWindow(application=self)
-            self.win.set_default_size(600, 450)
+            self.win.set_default_size(620, 560)
             self.win.set_title("cpupower-gtk")
             missing_page = ui_module.build_dependency_missing_page(self)
             self.win.set_content(missing_page)
@@ -702,12 +704,11 @@ class CpupowerApp(Adw.Application):
         def run_write_pkexec():
             cmd = ["pkexec", backend_path, "--apply-user-config", user_config_path]
             try:
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                res = subprocess.run(cmd, capture_output=True, text=True)
                 if res.returncode == 0:
                     GLib.idle_add(self._on_apply_done, True, "Settings applied successfully.", settings)
                 else:
-                    err = (res.stderr or res.stdout or "Authorization cancelled.").strip()
-                    GLib.idle_add(self._on_apply_done, False, f"Elevation failed: {err}", settings)
+                    GLib.idle_add(self._on_apply_done, False, _format_pkexec_error(res), settings)
             except Exception as e:
                 GLib.idle_add(self._on_apply_done, False, f"Execution failed: {e}", settings)
 
@@ -782,12 +783,8 @@ class CpupowerApp(Adw.Application):
             self.btn_apply.set_label("Applying…")
             backend_path = get_backend_path()
             temp_config_path = os.path.expanduser("~/.config/cpupower-gtk/temp_profile.json")
-            try:
-                os.makedirs(os.path.dirname(temp_config_path), exist_ok=True)
-                with open(temp_config_path, "w") as f:
-                    json.dump(self.pending_settings, f)
-            except Exception as e:
-                self._show_toast(f"Failed to initiate write: {e}", is_error=True)
+            if not settings_module.atomic_write_json(temp_config_path, self.pending_settings):
+                self._show_toast("Failed to write temporary profile.", is_error=True)
                 self.btn_apply.set_label("Apply Settings")
                 self._set_actions_sensitive(True)
                 return
@@ -797,12 +794,11 @@ class CpupowerApp(Adw.Application):
             def go():
                 cmd = ["pkexec", backend_path, "--apply-user-config", temp_config_path, "--no-save"]
                 try:
-                    res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                    res = subprocess.run(cmd, capture_output=True, text=True)
                     if res.returncode == 0:
                         GLib.idle_add(self._on_preset_applied_done, True, "Preset applied successfully.", applied_copy)
                     else:
-                        err = (res.stderr or res.stdout or "Authorization cancelled.").strip()
-                        GLib.idle_add(self._on_preset_applied_done, False, f"Elevation failed: {err}", {})
+                        GLib.idle_add(self._on_preset_applied_done, False, _format_pkexec_error(res), {})
                 except Exception as e:
                     GLib.idle_add(self._on_preset_applied_done, False, f"Execution failed: {e}", {})
 
@@ -869,26 +865,21 @@ class CpupowerApp(Adw.Application):
             cmd = ["pkexec", backend_path, "--apply-user-config", config_path]
         else:
             temp_config_path = os.path.expanduser("~/.config/cpupower-gtk/temp_profile.json")
-            try:
-                os.makedirs(os.path.dirname(temp_config_path), exist_ok=True)
-                with open(temp_config_path, "w") as f:
-                    json.dump(pdata, f)
-            except Exception as e:
+            if not settings_module.atomic_write_json(temp_config_path, pdata):
                 self._toggling_profile = False
                 self.btn_apply.set_label("Apply Settings")
                 self._set_actions_sensitive(True)
-                self._show_toast(f"Failed to initiate write: {e}", is_error=True)
+                self._show_toast("Failed to write temporary profile.", is_error=True)
                 return
             cmd = ["pkexec", backend_path, "--apply-user-config", temp_config_path, "--no-save"]
 
         def go():
             try:
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                res = subprocess.run(cmd, capture_output=True, text=True)
                 if res.returncode == 0:
                     GLib.idle_add(self._on_custom_profile_applied, True, f"Profile '{pname}' applied successfully.", pname, pdata)
                 else:
-                    err = (res.stderr or res.stdout or "Authorization cancelled.").strip()
-                    GLib.idle_add(self._on_custom_profile_applied, False, f"Elevation failed: {err}", pname, pdata)
+                    GLib.idle_add(self._on_custom_profile_applied, False, _format_pkexec_error(res), pname, pdata)
             except Exception as e:
                 GLib.idle_add(self._on_custom_profile_applied, False, str(e), pname, pdata)
 
