@@ -17,11 +17,12 @@ GTK4 frontend for cpupower. Just lets you adjust CPU governors, frequency limits
 - Auto switch profiles when you plug or unplug the charger
 - Works after sleep (restores your active settings automatically when the machine wakes up)
 - Integrates directly with the official systemd `cpupower.service` to apply settings on boot
+
 ## Requirements
 
 - Python 3.11+
-- gtk4 + libadwaita + python-gobject
-- cpupower installed
+- `gtk4` (>= 4.16) + `libadwaita` (>= 1.6) + `python-gobject`
+- `cpupower` installed
 
 ## Install
 

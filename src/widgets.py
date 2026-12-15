@@ -1,7 +1,8 @@
 """UI elements, helper formatters, and card structures for cpupower-gtk"""
 import logging
 import platform
-from gi.repository import Gtk
+import init_gi  # noqa: F401
+from gi.repository import Gtk, Pango
 
 log = logging.getLogger(__name__)
 
@@ -98,6 +99,8 @@ def _build_monitor_card(label: str, unit: str, icon_name: str, initial_value: st
 
     val_lbl = Gtk.Label(label=initial_value)
     val_lbl.add_css_class("monitor-value-label")
+    val_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+    val_lbl.set_halign(Gtk.Align.START)
     val_row.append(val_lbl)
 
     if unit:
@@ -112,7 +115,15 @@ def _build_monitor_card(label: str, unit: str, icon_name: str, initial_value: st
     return card
 
 
-def _build_monitor_card_with_bar(label: str, unit: str, icon_name: str, max_limit: float = 100.0, tag_text: str = None, tag_class: str = None) -> Gtk.Box:
+def _build_monitor_card_with_bar(
+    label: str,
+    unit: str,
+    icon_name: str,
+    max_limit: float = 100.0,
+    tag_text: str = None,
+    tag_class: str = None,
+    decimals: int = 1,
+) -> Gtk.Box:
     """Build a stats card that includes a progress bar (e.g. Load, Frequency)"""
     card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
     card.add_css_class("monitor-card")
@@ -146,6 +157,8 @@ def _build_monitor_card_with_bar(label: str, unit: str, icon_name: str, max_limi
 
     val_lbl = Gtk.Label(label="—")
     val_lbl.add_css_class("monitor-value-label")
+    val_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+    val_lbl.set_halign(Gtk.Align.START)
     val_row.append(val_lbl)
 
     if unit:
@@ -167,7 +180,7 @@ def _build_monitor_card_with_bar(label: str, unit: str, icon_name: str, max_limi
 
     def update_val(new_val: float | None):
         if new_val is not None:
-            card._val_lbl.set_text(f"{new_val:.1f}")
+            card._val_lbl.set_text(f"{new_val:.{decimals}f}")
             frac = min(1.0, max(0.0, new_val / card._max_limit))
             card._bar.set_fraction(frac)
             card._bar.remove_css_class("low")

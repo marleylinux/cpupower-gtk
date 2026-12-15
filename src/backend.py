@@ -22,10 +22,10 @@ def is_cpupower_installed() -> bool:
 def get_cpu_capabilities() -> dict:
     """Read CPU scaling capabilities and limits from sysfs.
 
-    EPP (Energy Performance Preference) values are read ONLY from the
-    kernel's own energy_performance_available_preferences file.  We never
-    inject extra synthetic values: writing a preference that the kernel
-    does not list will always fail with EINVAL.
+    EPP options are read from energy_performance_available_preferences and merged
+    with the standard AMD/Intel list so non-performance choices stay available in
+    the UI even when the current governor is 'performance' (which temporarily
+    narrows sysfs to 'performance' only).
     """
     caps = {
         "scaling_driver": "Unknown",
@@ -120,17 +120,23 @@ def get_cpu_capabilities() -> dict:
                 caps["current_epp"] = read_sysfs(epp_path)
 
         # ── Frequencies (convert kHz → MHz) ──────────────────────────────
-        def read_freq(name: str) -> float:
-            val = read_sysfs(f"{policy0}/{name}")
+        def read_freq(path_dir: str, name: str) -> float:
+            val = read_sysfs(f"{path_dir}/{name}")
             try:
                 return float(val) / 1000.0 if val else 0.0
             except ValueError:
                 return 0.0
 
-        caps["cpuinfo_min"] = read_freq("cpuinfo_min_freq")
-        caps["cpuinfo_max"] = read_freq("cpuinfo_max_freq")
-        caps["scaling_min"] = read_freq("scaling_min_freq")
-        caps["scaling_max"] = read_freq("scaling_max_freq")
+        # Scan all cpufreq policies so hybrid CPUs (e.g. Zen 5/5c or Intel P/E)
+        # report the full hardware min/max range regardless of which core is policy0.
+        policy_dirs = sorted(glob.glob("/sys/devices/system/cpu/cpufreq/policy*")) or [policy0]
+        hw_mins = [f for d in policy_dirs if (f := read_freq(d, "cpuinfo_min_freq")) > 0.0]
+        hw_maxs = [f for d in policy_dirs if (f := read_freq(d, "cpuinfo_max_freq")) > 0.0]
+
+        caps["cpuinfo_min"] = min(hw_mins) if hw_mins else read_freq(policy0, "cpuinfo_min_freq")
+        caps["cpuinfo_max"] = max(hw_maxs) if hw_maxs else read_freq(policy0, "cpuinfo_max_freq")
+        caps["scaling_min"] = read_freq(policy0, "scaling_min_freq")
+        caps["scaling_max"] = read_freq(policy0, "scaling_max_freq")
 
     # ── EPB (Intel Energy Performance Bias — Intel-only sysfs node) ────────
     epb_path = "/sys/devices/system/cpu/cpu0/power/energy_perf_bias"
@@ -143,16 +149,19 @@ def get_cpu_capabilities() -> dict:
         except Exception:
             pass
 
-    # ── Boost (AMD cpufreq boost or Intel no_turbo) ────────────────────────
+    # ── Boost (AMD cpufreq boost, per-policy boost, or Intel no_turbo) ─────
     boost_path = "/sys/devices/system/cpu/cpufreq/boost"
+    policy_boost_path = "/sys/devices/system/cpu/cpufreq/policy0/boost"
+    no_turbo_path = "/sys/devices/system/cpu/intel_pstate/no_turbo"
     if os.path.exists(boost_path):
         caps["boost_supported"] = True
         caps["boost_active"] = (read_sysfs(boost_path) == "1")
-    else:
-        no_turbo_path = "/sys/devices/system/cpu/intel_pstate/no_turbo"
-        if os.path.exists(no_turbo_path):
-            caps["boost_supported"] = True
-            caps["boost_active"] = (read_sysfs(no_turbo_path) == "0")
+    elif os.path.exists(policy_boost_path):
+        caps["boost_supported"] = True
+        caps["boost_active"] = (read_sysfs(policy_boost_path) == "1")
+    elif os.path.exists(no_turbo_path):
+        caps["boost_supported"] = True
+        caps["boost_active"] = (read_sysfs(no_turbo_path) == "0")
 
     return caps
 
@@ -320,11 +329,11 @@ def write_cpupower_config(settings: dict) -> None:
             if max_freq is not None:
                 lines.append(f"MAX_FREQ='{int(max_freq * 1000)}kHz'")
 
-    # EPP — Energy Performance Preference (AMD amd-pstate-epp / Intel HWP)
-    # The value must come from energy_performance_available_preferences; we
-    # only write it if the caller provided one (i.e. epp_available was True).
+    # EPP — Energy Performance Preference (AMD amd-pstate-epp / Intel HWP).
+    # Skip writing non-performance EPP when governor is 'performance' so the
+    # upstream cpupower.service script doesn't fail with EINVAL on boot.
     epp = settings.get("epp")
-    if epp:
+    if epp and not (gov == "performance" and epp != "performance"):
         lines.append(f"EPP='{epp}'")
 
     # PERF_BIAS — Intel-only energy/performance bias register (0-15)
@@ -425,30 +434,60 @@ def apply_settings(settings: dict, save: bool = True) -> tuple[bool, str]:
                 cpupower_ok = False
                 cpupower_msg = (res.stderr or res.stdout or "cpupower frequency-set failed").strip()
                 
-                # Fallback to direct sysfs writes (fixes EBUSY race condition on shared policies)
+                # Fallback to direct per-policy sysfs writes (handles EBUSY races and
+                # clamps each policy to its own hardware min/max on hybrid CPUs)
                 log.info("cpupower frequency-set failed. Falling back to direct sysfs writes.")
-                fallback_ok = True
-                policy_dir = "/sys/devices/system/cpu/cpufreq/policy*"
-                
-                if use_fixed and fixed_freq is not None and not emulate_fixed:
-                    if not _direct_write(f"{policy_dir}/scaling_setspeed", str(int(fixed_freq_val * 1000))):
-                        fallback_ok = False
-                else:
-                    # Write max first to avoid EINVAL if new min > current max
-                    if max_freq_val > 0.0:
-                        _direct_write(f"{policy_dir}/scaling_max_freq", str(int(max_freq_val * 1000)))
-                    if min_freq_val > 0.0:
-                        if not _direct_write(f"{policy_dir}/scaling_min_freq", str(int(min_freq_val * 1000))):
+                policy_dirs = sorted(glob.glob("/sys/devices/system/cpu/cpufreq/policy*"))
+                fallback_ok = bool(policy_dirs)
+
+                for pdir in policy_dirs:
+                    def _read_khz(fname: str) -> int:
+                        try:
+                            with open(f"{pdir}/{fname}", "r") as f:
+                                return int(f.read().strip())
+                        except Exception:
+                            return 0
+
+                    p_min = _read_khz("cpuinfo_min_freq")
+                    p_max = _read_khz("cpuinfo_max_freq")
+
+                    if use_fixed and fixed_freq is not None and not emulate_fixed:
+                        target_khz = int(fixed_freq_val * 1000)
+                        if p_min > 0 and p_max > 0:
+                            target_khz = max(p_min, min(p_max, target_khz))
+                        if not _write_single(f"{pdir}/scaling_setspeed", str(target_khz)):
                             fallback_ok = False
-                    if max_freq_val > 0.0:
-                        if not _direct_write(f"{policy_dir}/scaling_max_freq", str(int(max_freq_val * 1000))):
-                            fallback_ok = False
-                            
-                    governor = settings.get("governor")
-                    if governor and governor in caps["governors"]:
-                        if not _direct_write(f"{policy_dir}/scaling_governor", governor):
-                            fallback_ok = False
-                            
+                    else:
+                        if emulate_fixed:
+                            target_min = int(fixed_freq_val * 1000)
+                            target_max = int(fixed_freq_val * 1000)
+                        else:
+                            target_min = int(min_freq_val * 1000) if settings.get("min_freq") is not None else p_min
+                            target_max = int(max_freq_val * 1000) if settings.get("max_freq") is not None else p_max
+
+                        if p_min > 0 and p_max > 0:
+                            if target_min > 0:
+                                target_min = max(p_min, min(p_max, target_min))
+                            if target_max > 0:
+                                target_max = max(p_min, min(p_max, target_max))
+                        if target_min > 0 and target_max > 0 and target_min > target_max:
+                            target_min = target_max
+
+                        # Write max first to raise ceiling if needed, then min, then max to lower ceiling
+                        if target_max > 0:
+                            _write_single(f"{pdir}/scaling_max_freq", str(target_max))
+                        if target_min > 0:
+                            if not _write_single(f"{pdir}/scaling_min_freq", str(target_min)):
+                                fallback_ok = False
+                        if target_max > 0:
+                            if not _write_single(f"{pdir}/scaling_max_freq", str(target_max)):
+                                fallback_ok = False
+
+                        governor = settings.get("governor")
+                        if governor and governor in caps["governors"]:
+                            if not _write_single(f"{pdir}/scaling_governor", governor):
+                                fallback_ok = False
+
                 if fallback_ok:
                     cpupower_ok = True
                     cpupower_msg = ""
@@ -462,23 +501,26 @@ def apply_settings(settings: dict, save: bool = True) -> tuple[bool, str]:
     boost = settings.get("boost")
     if boost is not None and caps["boost_supported"]:
         boost_val = "1" if boost else "0"
-        cmd = ["cpupower", "set", "--boost", boost_val]
+        cmd = ["cpupower", "set", "--turbo-boost", boost_val]
         try:
             res = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
             if res.returncode != 0:
-                # Direct write fallback (single known paths — use _write_single, not glob)
+                # Direct write fallback (global boost, per-policy boost, or Intel no_turbo)
                 boost_path = "/sys/devices/system/cpu/cpufreq/boost"
+                no_turbo_path = "/sys/devices/system/cpu/intel_pstate/no_turbo"
                 if os.path.exists(boost_path):
                     if not _write_single(boost_path, boost_val):
                         boost_ok = False
                         boost_msg = "Failed to toggle AMD boost in sysfs."
-                else:
-                    no_turbo_path = "/sys/devices/system/cpu/intel_pstate/no_turbo"
-                    if os.path.exists(no_turbo_path):
-                        intel_boost_val = "0" if boost else "1"
-                        if not _write_single(no_turbo_path, intel_boost_val):
-                            boost_ok = False
-                            boost_msg = "Failed to toggle Intel no_turbo in sysfs."
+                elif glob.glob("/sys/devices/system/cpu/cpufreq/policy*/boost"):
+                    if not _direct_write("/sys/devices/system/cpu/cpufreq/policy*/boost", boost_val):
+                        boost_ok = False
+                        boost_msg = "Failed to toggle per-policy boost in sysfs."
+                elif os.path.exists(no_turbo_path):
+                    intel_boost_val = "0" if boost else "1"
+                    if not _write_single(no_turbo_path, intel_boost_val):
+                        boost_ok = False
+                        boost_msg = "Failed to toggle Intel no_turbo in sysfs."
         except Exception as e:
             boost_ok = False
             boost_msg = str(e)
@@ -658,9 +700,9 @@ if __name__ == "__main__":
                 except Exception:
                     pass
 
-        # Also scan all system users with UID >= 1000 (real human accounts)
+        # Also scan real human user accounts (skip system users and nobody/65534)
         for entry in pwd.getpwall():
-            if entry.pw_uid >= 1000 and entry.pw_dir not in candidates:
+            if 1000 <= entry.pw_uid < 60000 and entry.pw_dir not in candidates:
                 candidates.append(entry.pw_dir)
 
         caps = get_cpu_capabilities()
@@ -680,6 +722,10 @@ if __name__ == "__main__":
                             if profile_name == "__power_saving__":
                                 settings = get_preset_settings("power-saving", caps)
                                 log.info("Auto-switch enabled: resolved to Power Saving preset (is_ac=%s)", is_ac)
+                                break
+                            elif profile_name == "__balanced__":
+                                settings = get_preset_settings("balanced", caps)
+                                log.info("Auto-switch enabled: resolved to Balanced preset (is_ac=%s)", is_ac)
                                 break
                             elif profile_name == "__max_performance__":
                                 settings = get_preset_settings("max-performance", caps)
@@ -732,18 +778,21 @@ if __name__ == "__main__":
     # Handle Elevated Apply from User config path
     elif len(sys.argv) > 2 and sys.argv[1] == "--apply-user-config":
         user_config_path = sys.argv[2]
+        save_to_system = "--no-save" not in sys.argv[3:]
         if os.path.exists(user_config_path):
             try:
                 with open(user_config_path, "r") as f:
                     settings = json.load(f)
-                if settings:
-                    ok, msg = apply_settings(settings, save=True)
-                    if ok:
-                        print("SUCCESS: Settings applied successfully.")
-                        sys.exit(0)
-                    else:
-                        print(f"ERROR: {msg}", file=sys.stderr)
-                        sys.exit(1)
+                if not settings:
+                    print("ERROR: Settings file is empty.", file=sys.stderr)
+                    sys.exit(1)
+                ok, msg = apply_settings(settings, save=save_to_system)
+                if ok:
+                    print("SUCCESS: Settings applied successfully.")
+                    sys.exit(0)
+                else:
+                    print(f"ERROR: {msg}", file=sys.stderr)
+                    sys.exit(1)
             except Exception as e:
                 print(f"ERROR: Failed to apply user config: {e}", file=sys.stderr)
                 sys.exit(1)
@@ -784,7 +833,7 @@ if __name__ == "__main__":
     else:
         print(
             "Usage: backend.py [--apply-saved "
-            "| --apply-user-config <path> "
+            "| --apply-user-config <path> [--no-save] "
             "| --wipe-system-config]",
             file=sys.stderr
         )

@@ -3,6 +3,7 @@
 # run with: sudo ./install.sh
 
 set -e
+cd "$(dirname "$0")"
 
 if [ "$EUID" -ne 0 ]; then
   echo "Please run as root (sudo ./install.sh)"
@@ -30,11 +31,13 @@ find "$INSTALL_DIR/assets" -type d -exec chmod 755 {} +
 find "$INSTALL_DIR/assets" -type f -exec chmod 644 {} +
 
 # copy the app icons to the system icon folder
-for size in 256 512; do
+for size in 16 24 32 48 64 128 256 512; do
     ICON_DIR="/usr/share/icons/hicolor/${size}x${size}/apps"
     mkdir -p "$ICON_DIR"
-    cp src/assets/com.marley.cpupower-gtk.png "$ICON_DIR/com.marley.cpupower-gtk.png"
-    chmod 644 "$ICON_DIR/com.marley.cpupower-gtk.png"
+    if [ -f "src/assets/icons/${size}x${size}/com.marley.cpupower-gtk.png" ]; then
+        cp "src/assets/icons/${size}x${size}/com.marley.cpupower-gtk.png" "$ICON_DIR/com.marley.cpupower-gtk.png"
+        chmod 644 "$ICON_DIR/com.marley.cpupower-gtk.png"
+    fi
 done
 
 # Install desktop entry
@@ -46,7 +49,7 @@ chmod 644 "$APP_DIR/com.marley.cpupower-gtk.desktop"
 echo "  -> Creating launcher..."
 cat > "$BIN_DIR/cpupower-gtk" << EOF
 #!/bin/sh
-export PYTHONPATH="$INSTALL_DIR:\$PYTHONPATH"
+export PYTHONPATH="$INSTALL_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
 exec python3 "$INSTALL_DIR/app.py" "\$@"
 EOF
 chmod 755 "$BIN_DIR/cpupower-gtk"

@@ -8,19 +8,20 @@ import init_gi  # noqa: F401
 
 from gi.repository import Gtk, Adw, Gdk, Gio, GLib
 
+APP_ID = "com.marley.cpupower-gtk"
+APP_NAME = "cpupower-gtk"
+APP_VER = "1.0.7"
+
 import backend
 import system
 import settings as settings_module
 import styles
 import ui as ui_module
+from pages import _read_intel_pstate_info
 from widgets import format_freq
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
-
-APP_ID = "com.marley.cpupower-gtk"
-APP_NAME = "cpupower-gtk"
-APP_VER = "1.0.6"
 
 
 
@@ -36,7 +37,7 @@ class CpupowerApp(Adw.Application):
     def __init__(self):
         super().__init__(
             application_id=APP_ID,
-            flags=Gio.ApplicationFlags.FLAGS_NONE,
+            flags=Gio.ApplicationFlags.DEFAULT_FLAGS,
         )
         self.win = None
         self.css_provider = Gtk.CssProvider()
@@ -46,11 +47,13 @@ class CpupowerApp(Adw.Application):
         self.applied_settings: dict = {}
         self._refresh_timer_id: int | None = None
         self._refreshing: bool = False
+        self._current_toast: Adw.Toast | None = None
         self.ui_settings: dict = {
             "theme": "default",
             "auto_switch": False,
             "ac_profile": "",
             "battery_profile": "",
+            "sidebar_expanded": ["Tuning"],
         }
         self.last_ac_state: bool | None = None
         self.last_cpu_ticks: dict = {}
@@ -67,46 +70,59 @@ class CpupowerApp(Adw.Application):
         if os.path.exists(self.ui_config_path):
             try:
                 with open(self.ui_config_path, "r") as f:
-                    self.ui_settings.update(json.load(f))
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    for k, v in loaded.items():
+                        if k == "sidebar_expanded":
+                            if isinstance(v, list):
+                                self.ui_settings[k] = [x for x in v if isinstance(x, str)]
+                        elif k in self.ui_settings and type(v) is type(self.ui_settings[k]):
+                            self.ui_settings[k] = v
             except Exception as e:
                 log.warning("Failed to load UI settings: %s", e)
 
     def _save_ui_settings(self):
         try:
             os.makedirs(os.path.dirname(self.ui_config_path), exist_ok=True)
-            with open(self.ui_config_path, "w") as f:
-                json.dump(self.ui_settings, f)
+            tmp_path = f"{self.ui_config_path}.tmp"
+            with open(tmp_path, "w") as f:
+                json.dump(self.ui_settings, f, indent=2)
+            os.replace(tmp_path, self.ui_config_path)
         except Exception as e:
             log.error("Failed to save UI settings: %s", e)
 
     # ── Application lifecycle ──────────────────────────────────────────────────
 
     def do_activate(self) -> None:
+        if self.win is not None:
+            self.win.present()
+            return
+
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.PREFER_DARK)
 
         # Load CSS
-        self.css_provider.load_from_data(styles.CSS.encode())
-        Gtk.StyleContext.add_provider_for_display(
-            Gdk.Display.get_default(),
-            self.css_provider,
-            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
-        )
+        display = Gdk.Display.get_default()
+        if display:
+            self.css_provider.load_from_string(styles.CSS)
+            Gtk.StyleContext.add_provider_for_display(
+                display,
+                self.css_provider,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+            )
 
-        Gtk.StyleContext.add_provider_for_display(
-            Gdk.Display.get_default(),
-            self.theme_css_provider,
-            Gtk.STYLE_PROVIDER_PRIORITY_USER,
-        )
+            Gtk.StyleContext.add_provider_for_display(
+                display,
+                self.theme_css_provider,
+                Gtk.STYLE_PROVIDER_PRIORITY_USER,
+            )
 
-        # Look for assets
-        try:
-            display = Gdk.Display.get_default()
-            if display:
+            # Look for assets
+            try:
                 theme = Gtk.IconTheme.get_for_display(display)
                 curr_dir = os.path.dirname(os.path.abspath(__file__))
                 theme.add_search_path(os.path.join(curr_dir, "assets"))
-        except Exception as e:
-            log.debug("Failed to register icon search path: %s", e)
+            except Exception as e:
+                log.debug("Failed to register icon search path: %s", e)
 
         self._register_actions()
 
@@ -143,6 +159,9 @@ class CpupowerApp(Adw.Application):
 
         # Load settings into UI components
         self._load_pending_settings_to_ui()
+        self._update_active_preset_indicator(self.cpu_caps)
+        if hasattr(self, "set_sidebar_badge"):
+            self.set_sidebar_badge("profiles", len(settings_module.load_profiles()))
 
         # Start timer loop
         self._start_refresh_timer()
@@ -152,6 +171,12 @@ class CpupowerApp(Adw.Application):
             current_ac = system.is_on_ac_power()
             self.last_ac_state = current_ac
             self._apply_auto_power_profile(current_ac)
+
+    def do_shutdown(self) -> None:
+        if self._refresh_timer_id is not None:
+            GLib.source_remove(self._refresh_timer_id)
+            self._refresh_timer_id = None
+        Adw.Application.do_shutdown(self)
 
     # ── Actions Registration ───────────────────────────────────────────────────
 
@@ -165,6 +190,16 @@ class CpupowerApp(Adw.Application):
         action_apply.connect("activate", lambda a, p: self.on_settings_apply_clicked(None))
         self.add_action(action_apply)
         self.set_accels_for_action("app.apply", ["<Ctrl>s"])
+
+        action_search = Gio.SimpleAction.new("search", None)
+        action_search.connect("activate", self._on_focus_search)
+        self.add_action(action_search)
+        self.set_accels_for_action("app.search", ["<Control>f", "<Control>k"])
+
+        action_toggle_sidebar = Gio.SimpleAction.new("toggle-sidebar", None)
+        action_toggle_sidebar.connect("activate", self._on_toggle_sidebar)
+        self.add_action(action_toggle_sidebar)
+        self.set_accels_for_action("app.toggle-sidebar", ["F9"])
 
         action_about = Gio.SimpleAction.new("about", None)
         action_about.connect("activate", self.on_about_activated)
@@ -180,109 +215,137 @@ class CpupowerApp(Adw.Application):
         action_theme.connect("change-state", self.on_theme_color_changed)
         self.add_action(action_theme)
 
-        # Set initial color theme
-        self.on_theme_color_changed(action_theme, GLib.Variant.new_string(initial_theme))
+        # Set initial color theme without rewriting ui.json on startup
+        self._applying_initial_theme = True
+        try:
+            self.on_theme_color_changed(action_theme, GLib.Variant.new_string(initial_theme))
+        finally:
+            self._applying_initial_theme = False
+
+    def _on_focus_search(self, _action, _param) -> None:
+        if hasattr(self, "btn_sidebar") and self.btn_sidebar and not self.btn_sidebar.get_active():
+            self.btn_sidebar.set_active(True)
+        if hasattr(self, "sidebar_search") and self.sidebar_search:
+            self.sidebar_search.grab_focus()
+            self.sidebar_search.select_region(0, -1)
+
+    def _on_toggle_sidebar(self, _action, _param) -> None:
+        if hasattr(self, "btn_sidebar") and self.btn_sidebar:
+            self.btn_sidebar.set_active(not self.btn_sidebar.get_active())
+
+    @staticmethod
+    def build_theme_css(color: str) -> str:
+        """Build modern GTK 4.16+ / Libadwaita 1.6+ CSS variables for the chosen accent theme."""
+        theme_palettes = {
+            "default": {
+                "accent": None,
+                "cpu_fg": "#4cc9f0",
+            },
+            "ryzen": {
+                "accent": "#ff3b30",
+                "cpu_fg": "#ffd60a",
+            },
+            "geforce": {
+                "accent": "#76ff03",
+                "accent_fg": "#111111",
+                "cpu_fg": "#00e5ff",
+            },
+            "intel": {
+                "accent": "#0071e3",
+                "cpu_fg": "#ffea00",
+            },
+            "arch": {
+                "accent": "#1793d1",
+                "cpu_fg": "#bf5af2",
+            },
+            "saints": {
+                "accent": "#af52de",
+                "cpu_fg": "#ff3700",
+            },
+            "noctua": {
+                "accent": "#9c6644",
+                "cpu_fg": "#e63946",
+            },
+        }
+
+        tag_palettes = {
+            "ryzen": {
+                "amd": "#ed0022", "intel": "#0071c5", "system": "#bf5af2",
+                "live": "#30d158", "energy": "#28a745", "perf": "#ff9500",
+            },
+            "intel": {
+                "amd": "#ed0022", "intel": "#0071c5", "system": "#5ac8fa",
+                "live": "#30d158", "energy": "#34c759", "perf": "#af52de",
+            },
+            "arch": {
+                "amd": "#f4a261", "intel": "#34e8eb", "system": "#1793d1",
+                "live": "#30d158", "energy": "#a8e6cf", "perf": "#e63946",
+            },
+            "geforce": {
+                "amd": "#ccff00", "intel": "#00e5ff", "system": "#76b900",
+                "live": "#30d158", "energy": "#00c853", "perf": "#d50000",
+            },
+            "saints": {
+                "amd": "#ffd700", "intel": "#00bfff", "system": "#af52de",
+                "live": "#30d158", "energy": "#00fa9a", "perf": "#ff4500",
+            },
+            "noctua": {
+                "amd": "#ddb892", "intel": "#bde0fe", "system": "#9c6644",
+                "live": "#30d158", "energy": "#a3b18a", "perf": "#e07a5f",
+            },
+            "default": {
+                "amd": "#ff3b30", "intel": "#007aff", "system": "var(--accent-bg-color)",
+                "live": "#30d158", "energy": "#30d158", "perf": "#ff9500",
+            },
+        }
+
+        palette = theme_palettes.get(color, theme_palettes["default"])
+        accent = palette["accent"]
+        accent_fg = palette.get("accent_fg", "#ffffff")
+        cpu_fg = palette["cpu_fg"]
+
+        root_vars = [
+            f"--cpu-badge-fg: oklab(from {cpu_fg} var(--standalone-color-oklab));",
+            f"--cpu-badge-bg: color-mix(in srgb, {cpu_fg} 12%, transparent);",
+            f"--cpu-badge-border: color-mix(in srgb, {cpu_fg} 40%, transparent);",
+        ]
+
+        extra_rules = []
+        if color != "default" and accent:
+            root_vars.extend([
+                f"--accent-bg-color: {accent};",
+                f"--accent-fg-color: {accent_fg};",
+                "--accent-color: oklab(from var(--accent-bg-color) var(--standalone-color-oklab));",
+            ])
+            extra_rules.extend([
+                ".suggested-action { background-color: var(--accent-bg-color); color: var(--accent-fg-color); }",
+                "selection { background-color: var(--accent-bg-color); color: var(--accent-fg-color); }",
+            ])
+
+        tags = tag_palettes.get(color, tag_palettes["default"])
+        for t_name, t_color in tags.items():
+            if t_color == "var(--accent-bg-color)":
+                root_vars.append(f"--{t_name}-badge-fg: var(--accent-color);")
+            else:
+                root_vars.append(f"--{t_name}-badge-fg: oklab(from {t_color} var(--standalone-color-oklab));")
+            root_vars.append(f"--{t_name}-badge-bg: color-mix(in srgb, {t_color} 15%, transparent);")
+            root_vars.append(f"--{t_name}-badge-border: color-mix(in srgb, {t_color} 30%, transparent);")
+
+        css = ":root {\n    " + "\n    ".join(root_vars) + "\n}\n"
+        if extra_rules:
+            css += "\n".join(extra_rules) + "\n"
+        return css
 
     def on_theme_color_changed(self, action, state) -> None:
         action.set_state(state)
         color = state.get_string()
 
         self.ui_settings["theme"] = color
-        self._save_ui_settings()
+        if not getattr(self, "_applying_initial_theme", False):
+            self._save_ui_settings()
 
-        theme_palettes = {
-            "default": {
-                "accent": "@accent_bg_color",
-                "cpu_fg": "#4cc9f0", "cpu_bg": "rgba(76, 201, 240, 0.12)",
-            },
-            "ryzen": {
-                "accent": "#ff3b30",
-                "cpu_fg": "#ffd60a", "cpu_bg": "rgba(255, 214, 10, 0.12)",
-            },
-            "geforce": {
-                "accent": "#76ff03",
-                "cpu_fg": "#00e5ff", "cpu_bg": "rgba(0, 229, 255, 0.12)",
-            },
-            "intel": {
-                "accent": "#0071e3",
-                "cpu_fg": "#ffea00", "cpu_bg": "rgba(255, 234, 0, 0.12)",
-            },
-            "arch": {
-                "accent": "#1793d1",
-                "cpu_fg": "#bf5af2", "cpu_bg": "rgba(191, 90, 242, 0.12)",
-            },
-            "saints": {
-                "accent": "#af52de",
-                "cpu_fg": "#ff3700", "cpu_bg": "rgba(255, 55, 0, 0.12)",
-            },
-            "noctua": {
-                "accent": "#9c6644",
-                "cpu_fg": "#e63946", "cpu_bg": "rgba(230, 57, 70, 0.12)",
-            }
-        }
-
-        palette = theme_palettes.get(color, theme_palettes["default"])
-        accent = palette["accent"]
-
-        css_lines = []
-        if color != "default":
-            css_lines.append(f"@define-color accent_color {accent};")
-            css_lines.append(f"@define-color accent_bg_color {accent};")
-            css_lines.append("@define-color accent_fg_color #ffffff;")
-            css_lines.append(f"@define-color suggested_bg_color {accent};")
-            css_lines.append("@define-color suggested_fg_color #ffffff;")
-            css_lines.append(f"@define-color selection_bg_color {accent};")
-            css_lines.append("@define-color selection_fg_color #ffffff;")
-
-            css_lines.append(".suggested-action { background-color: @accent_bg_color; color: @accent_fg_color; }")
-            css_lines.append(".apply-btn { background-color: @accent_bg_color; color: @accent_fg_color; box-shadow: 0 6px 16px alpha(@accent_bg_color, 0.35); }")
-            css_lines.append(".apply-btn:hover { background-color: shade(@accent_bg_color, 1.25); box-shadow: 0 12px 28px alpha(@accent_bg_color, 0.5); }")
-
-        # Dynamic cpu_badge color definition matching Ryzenadj-gtk
-        css_lines.append(f"@define-color cpu_badge_fg {palette['cpu_fg']};")
-        css_lines.append(f"@define-color cpu_badge_bg {palette['cpu_bg']};")
-
-        # Fun color palettes for dashboard tags based on the theme
-        tag_palettes = {
-            "ryzen": {
-                "amd": "#ed0022", "intel": "#0071c5", "system": "#bf5af2",
-                "live": "#30d158", "energy": "#28a745", "perf": "#ff9500"
-            },
-            "intel": {
-                "amd": "#ed0022", "intel": "#0071c5", "system": "#5ac8fa",
-                "live": "#30d158", "energy": "#34c759", "perf": "#af52de"
-            },
-            "arch": {
-                "amd": "#f4a261", "intel": "#34e8eb", "system": "#1793d1",
-                "live": "#30d158", "energy": "#a8e6cf", "perf": "#e63946"
-            },
-            "geforce": {
-                "amd": "#ccff00", "intel": "#00e5ff", "system": "#76b900",
-                "live": "#30d158", "energy": "#00c853", "perf": "#d50000"
-            },
-            "saints": {
-                "amd": "#ffd700", "intel": "#00bfff", "system": "#af52de",
-                "live": "#30d158", "energy": "#00fa9a", "perf": "#ff4500"
-            },
-            "noctua": {
-                "amd": "#ddb892", "intel": "#bde0fe", "system": "#9c6644",
-                "live": "#30d158", "energy": "#a3b18a", "perf": "#e07a5f"
-            },
-            "default": {
-                "amd": "#ff3b30", "intel": "#007aff", "system": accent,
-                "live": "#30d158", "energy": "#30d158", "perf": "#ff9500"
-            }
-        }
-
-        tags = tag_palettes.get(color, tag_palettes["default"])
-
-        for t_name, t_color in tags.items():
-            css_lines.append(f"@define-color {t_name}_badge_fg {t_color};")
-            css_lines.append(f"@define-color {t_name}_badge_bg alpha({t_color}, 0.15);")
-            css_lines.append(f"@define-color {t_name}_badge_border alpha({t_color}, 0.3);")
-
-        full_css = "\n".join(css_lines)
-        self.theme_css_provider.load_from_data(full_css.encode())
+        full_css = self.build_theme_css(color)
+        self.theme_css_provider.load_from_string(full_css)
 
     # ── Background telemetry refresh loop ──────────────────────────────────────
 
@@ -300,22 +363,32 @@ class CpupowerApp(Adw.Application):
 
     def _do_refresh_async(self) -> None:
         self._refreshing = True
+        need_intel = hasattr(self, "card_hwp_boost")
 
         def fetch():
             try:
                 temp = system.get_cpu_temperature()
-                avg_clk = system.get_live_cpu_clock_avg()
                 clocks = system.get_live_cpu_clocks()
+                avg_clk = (sum(clocks) / len(clocks)) if clocks else None
                 ticks = system.get_cpu_usage_ticks()
                 caps = backend.get_cpu_capabilities()
-                GLib.idle_add(self._on_refresh_done, temp, avg_clk, clocks, ticks, caps)
+                intel_data = _read_intel_pstate_info() if need_intel else {}
+                GLib.idle_add(self._on_refresh_done, temp, avg_clk, clocks, ticks, caps, intel_data)
             except Exception:
                 log.error("Refresh fetch error", exc_info=True)
-                GLib.idle_add(self._on_refresh_done, None, None, [], {}, {})
+                GLib.idle_add(self._on_refresh_done, None, None, [], {}, {}, {})
 
         threading.Thread(target=fetch, daemon=True).start()
 
-    def _on_refresh_done(self, temp: float | None, avg_clk: float | None, clocks: list[float], ticks: dict, caps: dict) -> bool:
+    def _on_refresh_done(
+        self,
+        temp: float | None,
+        avg_clk: float | None,
+        clocks: list[float],
+        ticks: dict,
+        caps: dict,
+        intel_data: dict | None = None,
+    ) -> bool:
         self._refreshing = False
         self.cpu_caps = caps
 
@@ -372,6 +445,15 @@ class CpupowerApp(Adw.Application):
             elif caps.get("epb_available"):
                 self.card_epp._val_lbl.set_text(str(caps.get("current_epb", "—")))
 
+        # Intel P-State dynamic cards (if present)
+        if intel_data:
+            if hasattr(self, "card_hwp_boost"):
+                self.card_hwp_boost._val_lbl.set_text(intel_data.get("hwp_dynamic_boost", "—"))
+            if hasattr(self, "card_min_perf"):
+                self.card_min_perf._val_lbl.set_text(intel_data.get("min_perf_pct", "—"))
+            if hasattr(self, "card_max_perf"):
+                self.card_max_perf._val_lbl.set_text(intel_data.get("max_perf_pct", "—"))
+
         # 3. Update individual core cards
         if hasattr(self, "_core_freq_cards"):
             for idx, card in enumerate(self._core_freq_cards):
@@ -398,13 +480,51 @@ class CpupowerApp(Adw.Application):
             lbl = f"Live: {act_max/1000.0:.2f} GHz" if act_max > 0.0 else "Live: —"
             self.settings_fixed_row._cur_badge.set_text(lbl)
 
+        # 5. Highlight matching preset button if live hardware state matches a preset
+        self._update_active_preset_indicator(caps)
+
         return False
+
+    def _update_active_preset_indicator(self, caps: dict) -> None:
+        preset_buttons = getattr(self, "_preset_buttons", None)
+        if not preset_buttons or not caps:
+            return
+        cur_gov = caps.get("current_governor", "")
+        cur_epp = caps.get("current_epp", "")
+        cur_epb = caps.get("current_epb")
+        cur_boost = caps.get("boost_active")
+
+        matched = None
+        for preset_key in ("power-saving", "balanced", "max-performance"):
+            target = backend.get_preset_settings(preset_key, caps)
+            if not target:
+                continue
+            if target.get("governor") and cur_gov != target["governor"]:
+                continue
+            if caps.get("epp_available") and target.get("epp") and cur_gov != "performance":
+                if cur_epp != target["epp"]:
+                    continue
+            if caps.get("epb_available") and target.get("epb") is not None:
+                if cur_epb != target["epb"]:
+                    continue
+            if caps.get("boost_supported") and target.get("boost") is not None:
+                if cur_boost != target["boost"]:
+                    continue
+            matched = preset_key
+            break
+
+        for key, btn in preset_buttons.items():
+            if key == matched:
+                btn.add_css_class("active-profile")
+            else:
+                btn.remove_css_class("active-profile")
 
     def on_refresh_clicked(self, _btn) -> None:
         if self._refreshing:
             return
         if self.btn_refresh:
             self.btn_refresh.set_sensitive(False)
+        self._show_toast("Refreshing CPU readings…", is_error=False)
         self._do_refresh_async()
 
     # ── UI Actions & Settings management ───────────────────────────────────────
@@ -476,53 +596,38 @@ class CpupowerApp(Adw.Application):
         self._update_conflicts()
 
     def _update_conflicts(self) -> None:
-        """Dynamically manage UI sensitivity and description warnings for conflicting frequency limits"""
+        """Show non-blocking conflict hints when min/max range vs fixed frequency are active.
+
+        Sliders stay interactive so moving a conflicting slider automatically clears
+        the other mode without grayed-out inputs.
+        """
         has_min_max = ("min_freq" in self.pending_settings) or ("max_freq" in self.pending_settings)
         has_fixed = "fixed_freq" in self.pending_settings
 
-        # Min freq row
-        min_row = getattr(self, "settings_min_row", None)
-        if min_row:
+        for attr in ("settings_min_row", "settings_max_row"):
+            row = getattr(self, attr, None)
+            if not row:
+                continue
+            row._bottom_box.set_sensitive(True)
+            row._btn_clear.set_sensitive(True)
             if has_fixed:
-                min_row._bottom_box.set_sensitive(False)
-                min_row._btn_clear.set_sensitive(False)
-                min_row._desc_label.set_markup(
-                    f"<span style='italic' size='small'>{min_row._default_desc} "
-                    f"<span color='#e01b24' weight='bold' size='small'>(Unsupported: conflicts with Fixed Frequency override)</span></span>"
+                row._desc_label.set_markup(
+                    f"<span style='italic' size='small'>{row._default_desc} "
+                    f"<span color='#e01b24' weight='bold' size='small'>(Inactive while Fixed Frequency is set - move slider to switch)</span></span>"
                 )
             else:
-                min_row._bottom_box.set_sensitive(True)
-                min_row._btn_clear.set_sensitive(True)
-                min_row._desc_label.set_markup(f"<span style='italic' size='small'>{min_row._default_desc}</span>")
+                row._desc_label.set_markup(f"<span style='italic' size='small'>{row._default_desc}</span>")
 
-        # Max freq row
-        max_row = getattr(self, "settings_max_row", None)
-        if max_row:
-            if has_fixed:
-                max_row._bottom_box.set_sensitive(False)
-                max_row._btn_clear.set_sensitive(False)
-                max_row._desc_label.set_markup(
-                    f"<span style='italic' size='small'>{max_row._default_desc} "
-                    f"<span color='#e01b24' weight='bold' size='small'>(Unsupported: conflicts with Fixed Frequency override)</span></span>"
-                )
-            else:
-                max_row._bottom_box.set_sensitive(True)
-                max_row._btn_clear.set_sensitive(True)
-                max_row._desc_label.set_markup(f"<span style='italic' size='small'>{max_row._default_desc}</span>")
-
-        # Fixed freq row
         fixed_row = getattr(self, "settings_fixed_row", None)
         if fixed_row:
+            fixed_row._bottom_box.set_sensitive(True)
+            fixed_row._btn_clear.set_sensitive(True)
             if has_min_max:
-                fixed_row._bottom_box.set_sensitive(False)
-                fixed_row._btn_clear.set_sensitive(False)
                 fixed_row._desc_label.set_markup(
                     f"<span style='italic' size='small'>{fixed_row._default_desc} "
-                    f"<span color='#e01b24' weight='bold' size='small'>(Unsupported: conflicts with Min/Max range limits)</span></span>"
+                    f"<span color='#e01b24' weight='bold' size='small'>(Inactive while Min/Max range is set - move slider to switch)</span></span>"
                 )
             else:
-                fixed_row._bottom_box.set_sensitive(True)
-                fixed_row._btn_clear.set_sensitive(True)
                 fixed_row._desc_label.set_markup(f"<span style='italic' size='small'>{fixed_row._default_desc}</span>")
 
     def get_settings_from_ui(self) -> dict:
@@ -631,6 +736,7 @@ class CpupowerApp(Adw.Application):
             self.pending_settings = dict(settings)
             self._do_refresh_async()
         else:
+            self.pending_settings = dict(self.applied_settings)
             self._load_pending_settings_to_ui()
         return False
 
@@ -658,68 +764,14 @@ class CpupowerApp(Adw.Application):
         self.apply_preset_to_ui("max-performance", save=True)
 
     def apply_preset_to_ui(self, preset: str, save: bool = True):
-        caps = self.cpu_caps
+        preset_settings = backend.get_preset_settings(preset, self.cpu_caps)
+        if not preset_settings:
+            self._show_toast("No matching preset options available for this CPU.", is_error=True)
+            return
 
+        # Replace pending settings cleanly so previous manual frequency overrides are cleared
         self._set_actions_sensitive(False)
-
-        if preset == "power-saving":
-            govs = caps.get("governors", [])
-            if "powersave" in govs:
-                self.pending_settings["governor"] = "powersave"
-            elif "conservative" in govs:
-                self.pending_settings["governor"] = "conservative"
-
-            if caps.get("epp_available"):
-                epps = caps.get("epp_preferences", [])
-                if "power" in epps:
-                    self.pending_settings["epp"] = "power"
-                elif "balance_power" in epps:
-                    self.pending_settings["epp"] = "balance_power"
-
-            if caps.get("epb_available"):
-                self.pending_settings["epb"] = 15
-
-            if caps.get("boost_supported"):
-                self.pending_settings["boost"] = False
-
-        elif preset == "balanced":
-            govs = caps.get("governors", [])
-            if "schedutil" in govs:
-                self.pending_settings["governor"] = "schedutil"
-            elif "ondemand" in govs:
-                self.pending_settings["governor"] = "ondemand"
-            elif "powersave" in govs:
-                self.pending_settings["governor"] = "powersave"
-
-            if caps.get("epp_available"):
-                epps = caps.get("epp_preferences", [])
-                if "balance_performance" in epps:
-                    self.pending_settings["epp"] = "balance_performance"
-                elif "default" in epps:
-                    self.pending_settings["epp"] = "default"
-
-            if caps.get("epb_available"):
-                self.pending_settings["epb"] = 6
-
-            if caps.get("boost_supported"):
-                self.pending_settings["boost"] = True
-
-        elif preset == "max-performance":
-            govs = caps.get("governors", [])
-            if "performance" in govs:
-                self.pending_settings["governor"] = "performance"
-
-            if caps.get("epp_available"):
-                epps = caps.get("epp_preferences", [])
-                if "performance" in epps:
-                    self.pending_settings["epp"] = "performance"
-
-            if caps.get("epb_available"):
-                self.pending_settings["epb"] = 0
-
-            if caps.get("boost_supported"):
-                self.pending_settings["boost"] = True
-
+        self.pending_settings = dict(preset_settings)
         self._load_pending_settings_to_ui()
         self._set_actions_sensitive(True)
 
@@ -736,15 +788,18 @@ class CpupowerApp(Adw.Application):
                     json.dump(self.pending_settings, f)
             except Exception as e:
                 self._show_toast(f"Failed to initiate write: {e}", is_error=True)
+                self.btn_apply.set_label("Apply Settings")
                 self._set_actions_sensitive(True)
                 return
 
+            applied_copy = dict(self.pending_settings)
+
             def go():
-                cmd = ["pkexec", backend_path, "--apply-user-config", temp_config_path]
+                cmd = ["pkexec", backend_path, "--apply-user-config", temp_config_path, "--no-save"]
                 try:
                     res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
                     if res.returncode == 0:
-                        GLib.idle_add(self._on_preset_applied_done, True, "Preset applied successfully.", dict(self.pending_settings))
+                        GLib.idle_add(self._on_preset_applied_done, True, "Preset applied successfully.", applied_copy)
                     else:
                         err = (res.stderr or res.stdout or "Authorization cancelled.").strip()
                         GLib.idle_add(self._on_preset_applied_done, False, f"Elevation failed: {err}", {})
@@ -780,55 +835,72 @@ class CpupowerApp(Adw.Application):
         if profile_name == "__power_saving__":
             self._show_toast(f"Applying Power Saving preset (on {source_label})", is_error=False)
             self.apply_preset_to_ui("power-saving", save=False)
+        elif profile_name == "__balanced__":
+            self._show_toast(f"Applying Balanced preset (on {source_label})", is_error=False)
+            self.apply_preset_to_ui("balanced", save=False)
         elif profile_name == "__max_performance__":
             self._show_toast(f"Applying Max Performance preset (on {source_label})", is_error=False)
             self.apply_preset_to_ui("max-performance", save=False)
         elif profile_name in profiles:
             self._show_toast(f"Applying profile '{profile_name}' (on {source_label})", is_error=False)
-            self.on_apply_custom_profile(profile_name)
+            self.on_apply_custom_profile(profile_name, save=False)
 
-    def on_apply_custom_profile(self, pname: str) -> None:
+    def on_apply_custom_profile(self, pname: str, save: bool = True) -> None:
         if getattr(self, "_toggling_profile", False):
             return
-        self._toggling_profile = True
         profiles = settings_module.load_profiles()
-        if pname in profiles:
-            pdata = profiles[pname]
-            self.pending_settings.update(pdata)
-            self._load_pending_settings_to_ui()
+        if pname not in profiles:
+            return
 
-            self._set_actions_sensitive(False)
+        self._toggling_profile = True
+        pdata = dict(profiles[pname])
 
-            backend_path = get_backend_path()
+        # Replace pending settings cleanly so conflicting frequency keys never linger
+        self.pending_settings = dict(pdata)
+        self._load_pending_settings_to_ui()
+
+        self._set_actions_sensitive(False)
+        self.btn_apply.set_label("Applying…")
+
+        backend_path = get_backend_path()
+        if save:
+            settings_module.save_settings(pdata)
+            config_path = os.path.expanduser("~/.config/cpupower-gtk/settings.json")
+            cmd = ["pkexec", backend_path, "--apply-user-config", config_path]
+        else:
             temp_config_path = os.path.expanduser("~/.config/cpupower-gtk/temp_profile.json")
             try:
                 os.makedirs(os.path.dirname(temp_config_path), exist_ok=True)
                 with open(temp_config_path, "w") as f:
                     json.dump(pdata, f)
             except Exception as e:
-                self._show_toast(f"Failed to initiate write: {e}", is_error=True)
+                self._toggling_profile = False
+                self.btn_apply.set_label("Apply Settings")
                 self._set_actions_sensitive(True)
+                self._show_toast(f"Failed to initiate write: {e}", is_error=True)
                 return
+            cmd = ["pkexec", backend_path, "--apply-user-config", temp_config_path, "--no-save"]
 
-            def go():
-                cmd = ["pkexec", backend_path, "--apply-user-config", temp_config_path]
-                try:
-                    res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-                    if res.returncode == 0:
-                        GLib.idle_add(self._on_custom_profile_applied, True, f"Profile '{pname}' applied successfully.", pname, pdata)
-                    else:
-                        err = (res.stderr or res.stdout or "Authorization cancelled.").strip()
-                        GLib.idle_add(self._on_custom_profile_applied, False, f"Elevation failed: {err}", pname, pdata)
-                except Exception as e:
-                    GLib.idle_add(self._on_custom_profile_applied, False, str(e), pname, pdata)
+        def go():
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                if res.returncode == 0:
+                    GLib.idle_add(self._on_custom_profile_applied, True, f"Profile '{pname}' applied successfully.", pname, pdata)
+                else:
+                    err = (res.stderr or res.stdout or "Authorization cancelled.").strip()
+                    GLib.idle_add(self._on_custom_profile_applied, False, f"Elevation failed: {err}", pname, pdata)
+            except Exception as e:
+                GLib.idle_add(self._on_custom_profile_applied, False, str(e), pname, pdata)
 
-            threading.Thread(target=go, daemon=True).start()
+        threading.Thread(target=go, daemon=True).start()
 
     def _on_custom_profile_applied(self, ok: bool, msg: str, pname: str, pdata: dict) -> bool:
         self._toggling_profile = False
+        self.btn_apply.set_label("Apply Settings")
         self._set_actions_sensitive(True)
         if ok:
-            self.applied_settings.update(pdata)
+            self.applied_settings = dict(pdata)
+            self.pending_settings = dict(pdata)
             self._show_toast(msg, is_error=False)
             self._do_refresh_async()
         else:
@@ -840,8 +912,17 @@ class CpupowerApp(Adw.Application):
     # ── UI Toast & About dialog helpers ────────────────────────────────────────
 
     def _show_toast(self, text: str, is_error: bool = False) -> None:
-        title = f"⚠️ {text}" if is_error else text
-        toast = Adw.Toast(title=title)
+        if self._current_toast is not None:
+            try:
+                self._current_toast.dismiss()
+            except Exception:
+                pass
+        if not hasattr(self, "toast_overlay") or not self.toast_overlay:
+            return
+        toast = Adw.Toast.new(text)
+        toast.set_use_markup(False)
+        toast.set_timeout(3 if is_error else 2)
+        self._current_toast = toast
         self.toast_overlay.add_toast(toast)
 
     def on_about_activated(self, _action, _param) -> None:
@@ -892,10 +973,9 @@ class CpupowerApp(Adw.Application):
 
     def on_factory_reset_clicked(self, _btn) -> None:
         """Prompt confirmation and perform factory reset"""
-        dialog = Adw.MessageDialog(
-            transient_for=self.win,
-            heading="Factory Reset?",
-            body="This will delete all custom profiles, wipe saved startup configurations, disable the startup service, and reset the interface. This cannot be undone.",
+        dialog = Adw.AlertDialog.new(
+            "Factory Reset?",
+            "This will delete all custom profiles, wipe saved startup configurations, disable the startup service, and reset the interface. This cannot be undone.",
         )
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("reset", "Reset Everything")
@@ -903,15 +983,30 @@ class CpupowerApp(Adw.Application):
         dialog.set_default_response("cancel")
         dialog.set_close_response("cancel")
 
-        def on_response(dlg, response):
+        def on_response(_dlg, response):
             if response == "reset":
                 self._do_factory_reset()
 
         dialog.connect("response", on_response)
-        dialog.present()
+        dialog.present(self.win)
 
     def _do_factory_reset(self) -> None:
-        ok, msg = settings_module.factory_reset()
+        if getattr(self, "_resetting", False):
+            return
+        self._resetting = True
+        self._set_actions_sensitive(False)
+
+        def run_reset():
+            ok, msg = settings_module.factory_reset()
+            svc_enabled = settings_module.is_service_enabled()
+            GLib.idle_add(self._on_factory_reset_done, ok, msg, svc_enabled)
+
+        threading.Thread(target=run_reset, daemon=True).start()
+
+    def _on_factory_reset_done(self, ok: bool, msg: str, svc_enabled: bool) -> bool:
+        self._resetting = False
+        self._set_actions_sensitive(True)
+
         if ok:
             self.pending_settings.clear()
             self.applied_settings.clear()
@@ -920,12 +1015,26 @@ class CpupowerApp(Adw.Application):
                 "auto_switch": False,
                 "ac_profile": "",
                 "battery_profile": "",
+                "sidebar_expanded": ["Tuning"],
             }
             self._save_ui_settings()
+
+            if hasattr(self, "reset_sidebar_expanded"):
+                self.reset_sidebar_expanded()
+            if hasattr(self, "sidebar_search") and self.sidebar_search:
+                self.sidebar_search.set_text("")
 
             action = self.lookup_action("theme-color")
             if action:
                 action.change_state(GLib.Variant.new_string("default"))
+
+            if hasattr(self, "switch_startup") and self.switch_startup:
+                self._toggling_startup = True
+                self.switch_startup.set_active(svc_enabled)
+                self._toggling_startup = False
+
+            if hasattr(self, "switch_auto") and self.switch_auto:
+                self.switch_auto.set_active(False)
 
             self._load_pending_settings_to_ui()
 
@@ -934,8 +1043,10 @@ class CpupowerApp(Adw.Application):
             if hasattr(self, "update_automation_dropdowns"):
                 self.update_automation_dropdowns()
 
+            self._do_refresh_async()
             self._show_toast("Factory reset complete. Settings reverted.", is_error=False)
         else:
             self._show_toast(f"Reset failed: {msg}", is_error=True)
+        return False
 
 

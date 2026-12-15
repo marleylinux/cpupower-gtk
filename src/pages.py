@@ -1,11 +1,11 @@
 """UI page builders for cpupower-gtk"""
 import os
 import logging
-from gi.repository import Gtk, Adw, Gdk
+from gi.repository import Gtk, Adw, Pango
 try:
     from main import APP_VER
 except ImportError:
-    APP_VER = "1.0.6"
+    APP_VER = "1.0.7"
 
 
 from widgets import (
@@ -20,6 +20,11 @@ import system
 import settings
 
 log = logging.getLogger(__name__)
+
+
+def _add_row_icon(row: Adw.ActionRow, icon_name: str) -> None:
+    """Attach a symbolic icon as a row prefix (replaces deprecated ActionRow.set_icon_name)."""
+    row.add_prefix(Gtk.Image.new_from_icon_name(icon_name))
 
 
 def build_dependency_missing_page(app) -> Adw.ToolbarView:
@@ -206,6 +211,8 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
     subtitle_box.append(subtitle_lbl)
 
     cpu_badge = Gtk.Label(label=get_cpu_name())
+    cpu_badge.set_ellipsize(Pango.EllipsizeMode.END)
+    cpu_badge.set_max_width_chars(36)
     cpu_badge.add_css_class("hero-cpu-badge")
     subtitle_box.append(cpu_badge)
     text_box.append(subtitle_box)
@@ -215,7 +222,7 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
     main_box.append(hero_box)
 
     # 2. General CPU telemetry
-    main_box.append(_build_section_header("CPU Power State", "utilities-system-monitor-symbolic"))
+    main_box.append(_build_section_header("CPU Power State", "view-grid-symbolic"))
 
     caps = app.cpu_caps
     state_grid = Gtk.Grid()
@@ -224,7 +231,7 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
     state_grid.set_row_spacing(16)
     state_grid.set_margin_bottom(12)
 
-    app.card_driver = _build_monitor_card("Scaling Driver", "", "cpu-symbolic", caps.get("scaling_driver", "—"), "System", "tag-system")
+    app.card_driver = _build_monitor_card("Scaling Driver", "", "computer-symbolic", caps.get("scaling_driver", "—"), "System", "tag-system")
     app.card_gov = _build_monitor_card("Active Governor", "", "system-run-symbolic", caps.get("current_governor", "—"), "System", "tag-system")
     boost_initial = "Active" if caps.get("boost_active") else ("Inactive" if caps.get("boost_supported") else "Unsupported")
     app.card_boost = _build_monitor_card("Core Boost", "", "media-flash-symbolic", boost_initial, "Performance", "tag-performance")
@@ -255,7 +262,7 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
     grp_state.add(state_grid)
     main_box.append(grp_state)
 
-    main_box.append(_build_section_header("Live CPU Readings", "utilities-system-monitor-symbolic"))
+    main_box.append(_build_section_header("Live CPU Readings", "system-run-symbolic"))
     
     live_grid = Gtk.Grid()
     live_grid.set_column_homogeneous(True)
@@ -263,7 +270,7 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
     live_grid.set_row_spacing(16)
     live_grid.set_margin_bottom(12)
 
-    app.card_avg_freq = _build_monitor_card_with_bar("Average Speed", "GHz", "system-run-symbolic", max_limit, "Live", "tag-live")
+    app.card_avg_freq = _build_monitor_card_with_bar("Average Speed", "GHz", "system-run-symbolic", max_limit, "Live", "tag-live", decimals=2)
     app.card_avg_load = _build_monitor_card_with_bar("Average Load", "%", "system-run-symbolic", 100.0, "Live", "tag-live")
     app.card_temp = _build_monitor_card_with_bar("CPU Temp", "°C", "display-brightness-symbolic", 100.0, "Live", "tag-live")
 
@@ -324,6 +331,10 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
         card_min_perf = _build_monitor_card("Min Performance Limit", "", "go-down-symbolic", intel_data.get("min_perf_pct", "—"), "Intel", "tag-intel")
         card_max_perf = _build_monitor_card("Max Performance Limit", "", "go-up-symbolic", intel_data.get("max_perf_pct", "—"), "Intel", "tag-intel")
 
+        app.card_hwp_boost = card_hwp_boost
+        app.card_min_perf = card_min_perf
+        app.card_max_perf = card_max_perf
+
         _layout_grid_cards(intel_grid, [card_pstates, card_turbo, card_hwp_boost, card_min_perf, card_max_perf])
         
         # Wrap in PreferencesGroup with dashboard-group class
@@ -333,7 +344,7 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
         main_box.append(grp_intel)
 
     # 4. Core Frequencies Grid
-    main_box.append(_build_section_header("CPU Core Load & Speeds", "cpu-symbolic"))
+    main_box.append(_build_section_header("CPU Core Load & Speeds", "computer-symbolic"))
 
     core_grid = Gtk.Grid()
     core_grid.set_column_homogeneous(True)
@@ -345,7 +356,7 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
     app._core_freq_cards = []
 
     for idx, clk in enumerate(clocks):
-        card = _build_frequency_card(f"Core {idx}", "cpu-symbolic", clk)
+        card = _build_frequency_card(f"Core {idx}", "computer-symbolic", clk)
         app._core_freq_cards.append(card)
         col = idx % 2
         row = idx // 2
@@ -372,7 +383,7 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
     gov_row = Adw.ComboRow()
     gov_row.set_title("CPU scaling governor")
     gov_row.set_subtitle("Defines policy algorithm used to scale frequencies")
-    gov_row.set_icon_name("system-run-symbolic")
+    _add_row_icon(gov_row, "system-run-symbolic")
 
     governors = caps.get("governors", [])
     model_gov = Gtk.StringList.new(governors)
@@ -410,7 +421,7 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
     epp_row = Adw.ComboRow()
     epp_row.set_title(epp_title)
     epp_row.set_subtitle(epp_subtitle)
-    epp_row.set_icon_name("battery-symbolic")
+    _add_row_icon(epp_row, "battery-symbolic")
 
     model_epp = Gtk.StringList.new(epps)
     epp_row.set_model(model_epp)
@@ -446,7 +457,7 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
         epb_action_row = Adw.ActionRow()
         epb_action_row.set_title("Energy Performance Bias (EPB)")
         epb_action_row.set_subtitle("Intel power register bias. Range: 0 (Max Perf) to 15 (Max Power Saving)")
-        epb_action_row.set_icon_name("battery-symbolic")
+        _add_row_icon(epb_action_row, "battery-symbolic")
 
         current_epb = app.pending_settings.get("epb", caps.get("current_epb", 6))
         if current_epb is None:
@@ -469,7 +480,7 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
     boost_row = Adw.SwitchRow()
     boost_row.set_title("Core Performance Boost / Turbo Boost")
     boost_row.set_subtitle("Allows cores to automatically speed up past standard stock limits if thermal budget allows")
-    boost_row.set_icon_name("media-flash-symbolic")
+    _add_row_icon(boost_row, "media-flash-symbolic")
 
     if caps.get("boost_supported"):
         saved_boost = app.pending_settings.get("boost", caps.get("boost_active", True))
@@ -495,28 +506,34 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
     switch_auto = Adw.SwitchRow()
     switch_auto.set_title("Auto-switch profiles on power change")
     switch_auto.set_subtitle("Automatically switch profiles when AC charger is plugged in or disconnected")
-    switch_auto.set_icon_name("media-playlist-shuffle-symbolic")
+    _add_row_icon(switch_auto, "media-playlist-shuffle-symbolic")
     switch_auto.set_active(app.ui_settings.get("auto_switch", False))
+    app.switch_auto = switch_auto
     grp_automation.add(switch_auto)
 
     ac_row = Adw.ComboRow()
     ac_row.set_title("Plugged into AC Power")
     ac_row.set_subtitle("Profile applied when connected to charger")
-    ac_row.set_icon_name("battery-full-charging-symbolic")
+    _add_row_icon(ac_row, "battery-full-charging-symbolic")
     grp_automation.add(ac_row)
 
     bat_row = Adw.ComboRow()
     bat_row.set_title("Running on Battery")
     bat_row.set_subtitle("Profile applied when running on battery")
-    bat_row.set_icon_name("battery-symbolic")
+    _add_row_icon(bat_row, "battery-symbolic")
     grp_automation.add(bat_row)
 
     main_box.append(grp_automation)
 
     def update_automation_dropdowns():
         profiles = list(sorted(settings.load_profiles().keys()))
-        options = ["Stock (No Profile)", "⚡ Power Saving Preset", "🚀 Max Performance Preset"] + profiles
-        option_keys = ["", "__power_saving__", "__max_performance__"] + profiles
+        options = [
+            "Stock (No Profile)",
+            "Power Saving Preset",
+            "Balanced Preset",
+            "Max Performance Preset",
+        ] + profiles
+        option_keys = ["", "__power_saving__", "__balanced__", "__max_performance__"] + profiles
 
         saved_ac = app.ui_settings.get("ac_profile", "")
         saved_bat = app.ui_settings.get("battery_profile", "")
@@ -583,7 +600,7 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
     switch_startup = Adw.SwitchRow()
     switch_startup.set_title("Apply settings on startup")
     switch_startup.set_subtitle("Automatically write saved limits to CPU on system boot via official systemd service")
-    switch_startup.set_icon_name("system-run-symbolic")
+    _add_row_icon(switch_startup, "system-run-symbolic")
     switch_startup.set_active(settings.is_service_enabled())
     
     app.switch_startup = switch_startup
@@ -593,31 +610,34 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
 
     # 4. About Section
     main_box.append(_build_section_header("About", "help-about-symbolic"))
-    
+
     group_about = Adw.PreferencesGroup()
-    group_about.set_title("Application Details")
-    
+
     row_version = Adw.ActionRow()
     row_version.set_title("Version")
     row_version.set_subtitle(APP_VER)
+    _add_row_icon(row_version, "dialog-information-symbolic")
     group_about.add(row_version)
-    
+
     row_author = Adw.ActionRow()
     row_author.set_title("Developer")
     row_author.set_subtitle("Marley (marleylinux)")
+    _add_row_icon(row_author, "avatar-default-symbolic")
     group_about.add(row_author)
-    
+
     row_repo = Adw.ActionRow()
     row_repo.set_title("Repository")
     row_repo.set_subtitle("https://github.com/marleylinux/cpupower-gtk")
-    
+    _add_row_icon(row_repo, "network-server-symbolic")
+
     btn_link = Gtk.Button(icon_name="document-open-symbolic")
+    btn_link.add_css_class("flat")
     btn_link.set_tooltip_text("Open GitHub Repo")
     btn_link.set_valign(Gtk.Align.CENTER)
-    btn_link.connect("clicked", lambda b: Gtk.show_uri(app.win, "https://github.com/marleylinux/cpupower-gtk", Gdk.CURRENT_TIME))
+    btn_link.connect("clicked", lambda _b: Gtk.UriLauncher.new("https://github.com/marleylinux/cpupower-gtk").launch(app.win, None, None))
     row_repo.add_suffix(btn_link)
     group_about.add(row_repo)
-    
+
     main_box.append(group_about)
 
     # 5. Factory Reset (Standalone placement matching Ryzenadj-gtk)
@@ -663,7 +683,7 @@ def _build_profiles_page(app) -> Gtk.ScrolledWindow:
     grp_save.add(name_row)
     main_box.append(grp_save)
 
-    main_box.append(_build_section_header("Managed Profiles", "bookmarks-symbolic"))
+    main_box.append(_build_section_header("Managed Profiles", "user-bookmarks-symbolic"))
 
     grp_list = Adw.PreferencesGroup()
     grp_list.set_description("Switch between your custom cpupower configuration profiles")
@@ -684,6 +704,8 @@ def _build_profiles_page(app) -> Gtk.ScrolledWindow:
             list_box.remove(child)
 
         profiles = settings.load_profiles()
+        if hasattr(app, "set_sidebar_badge"):
+            app.set_sidebar_badge("profiles", len(profiles))
         if not profiles:
             empty_row = Adw.ActionRow()
             empty_row.set_title("No custom profiles saved yet")
@@ -693,6 +715,7 @@ def _build_profiles_page(app) -> Gtk.ScrolledWindow:
 
         for name in sorted(profiles.keys()):
             row = Adw.ActionRow()
+            row.set_use_markup(False)
             row.set_title(name)
             
             pdata = profiles[name]
@@ -818,7 +841,7 @@ def _build_freq_slider_row(app, title, desc, param_key, lo, hi, current_live_val
     # Clear button — removes this param from pending, reverts to Auto
     btn_clear = Gtk.Button(icon_name="edit-clear-symbolic")
     btn_clear.add_css_class("flat")
-    btn_clear.set_tooltip_text("Clear — revert all limits to Auto (hardware default)")
+    btn_clear.set_tooltip_text("Clear - revert this limit to Auto (hardware default)")
     btn_clear.set_valign(Gtk.Align.CENTER)
     top_box.append(btn_clear)
     main_box.append(top_box)

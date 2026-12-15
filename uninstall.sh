@@ -14,7 +14,7 @@ echo "==> Removing cpupower-gtk..."
 rm -rf /usr/share/cpupower-gtk
 rm -f  /usr/bin/cpupower-gtk
 rm -f  /usr/share/applications/com.marley.cpupower-gtk.desktop
-for size in 256 512; do
+for size in 16 24 32 48 64 128 256 512; do
     rm -f "/usr/share/icons/hicolor/${size}x${size}/apps/com.marley.cpupower-gtk.png"
 done
 
