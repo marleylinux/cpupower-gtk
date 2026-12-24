@@ -23,7 +23,8 @@ mkdir -p "$APP_DIR"
 # copy python files and assets and set up permissions
 echo "  -> Copying Python files and assets..."
 cp src/*.py "$INSTALL_DIR/"
-cp -r src/assets "$INSTALL_DIR/"
+mkdir -p "$INSTALL_DIR/assets"
+cp -r src/assets/. "$INSTALL_DIR/assets/"
 chmod 644 "$INSTALL_DIR"/*.py
 chmod 755 "$INSTALL_DIR/app.py"
 chmod 755 "$INSTALL_DIR/backend.py"
@@ -91,6 +92,11 @@ if [ -f /etc/sudoers.d/cpupower-gtk ]; then
 fi
 
 systemctl daemon-reload
+
+if ! systemctl list-unit-files cpupower.service >/dev/null 2>&1 || ! systemctl list-unit-files cpupower.service | grep -q "cpupower.service"; then
+    echo "  [!] Note: cpupower.service was not found on this system."
+    echo "      Live tuning and wake-from-sleep will still work, but boot persistence requires cpupower.service."
+fi
 
 echo ""
 echo "==> Installation complete!"

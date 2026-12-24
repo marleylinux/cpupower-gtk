@@ -22,7 +22,8 @@ GTK4 frontend for cpupower. Just lets you adjust CPU governors, frequency limits
 
 - Python 3.11+
 - `gtk4` (>= 4.16) + `libadwaita` (>= 1.6) + `python-gobject`
-- `cpupower` installed
+- `cpupower` installed (boot persistence uses `cpupower.service`, included on Arch/Fedora; other distros may need the service unit installed separately)
+- `polkit` (`pkexec`) for applying hardware settings
 
 ## Install
 

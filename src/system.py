@@ -44,9 +44,12 @@ def is_on_ac_power() -> bool:
     return not has_mains
 
 
-def get_live_cpu_clocks() -> list[float]:
-    """Get live frequencies of all CPU cores in MHz"""
-    freqs = []
+def get_live_cpu_clocks() -> dict[int, float | None]:
+    """Get live frequencies of all CPU cores in MHz, keyed by logical CPU index.
+
+    Offline cores are preserved with value None so UI core cards never shift indices.
+    """
+    freqs: dict[int, float | None] = {}
     try:
         base_dir = "/sys/devices/system/cpu"
         if os.path.exists(base_dir):
@@ -55,35 +58,49 @@ def get_live_cpu_clocks() -> list[float]:
                 key=lambda x: int(x[3:])
             )
             for cpu in cpu_dirs:
+                cpu_idx = int(cpu[3:])
                 path = f"{base_dir}/{cpu}/cpufreq/scaling_cur_freq"
                 if os.path.exists(path):
                     try:
                         with open(path, "r") as f:
                             khz = float(f.read().strip())
-                            freqs.append(khz / 1000.0)
+                            freqs[cpu_idx] = khz / 1000.0
                     except Exception:
-                        pass
+                        freqs[cpu_idx] = None
+                else:
+                    freqs[cpu_idx] = None
     except Exception as e:
         log.debug("Failed to read scaling_cur_freq: %s", e)
 
-    if not freqs:
+    if not any(v is not None for v in freqs.values()):
+        fallback_freqs: dict[int, float | None] = {}
         try:
+            current_proc: int | None = None
             with open("/proc/cpuinfo", "r") as f:
                 for line in f:
-                    if line.strip().startswith("cpu MHz"):
+                    stripped = line.strip()
+                    if stripped.startswith("processor"):
                         try:
-                            mhz = float(line.split(":", 1)[1].strip())
-                            freqs.append(mhz)
+                            current_proc = int(stripped.split(":", 1)[1].strip())
+                        except ValueError:
+                            current_proc = None
+                    elif stripped.startswith("cpu MHz"):
+                        try:
+                            mhz = float(stripped.split(":", 1)[1].strip())
+                            idx = current_proc if current_proc is not None else len(fallback_freqs)
+                            fallback_freqs[idx] = mhz
                         except ValueError:
                             pass
         except Exception:
             pass
+        if fallback_freqs:
+            return fallback_freqs
     return freqs
 
 
 def get_live_cpu_clock_avg() -> float | None:
-    """Get average CPU frequency in MHz"""
-    clocks = get_live_cpu_clocks()
+    """Get average CPU frequency in MHz across online cores"""
+    clocks = [v for v in get_live_cpu_clocks().values() if v is not None]
     if clocks:
         return sum(clocks) / len(clocks)
     return None
@@ -136,7 +153,7 @@ def get_cpu_temperature() -> float | None:
                         try:
                             with open(type_file, "r") as tf:
                                 ttype = tf.read().strip().lower()
-                            if "acpi" in ttype or "cpu" in ttype or "soc" in ttype:
+                            if "acpi" in ttype or "cpu" in ttype or "soc" in ttype or "x86_pkg_temp" in ttype:
                                 with open(temp_file, "r") as tempf:
                                     return float(tempf.read().strip()) / 1000.0
                         except Exception:

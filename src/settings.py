@@ -108,17 +108,8 @@ def set_service_enabled(enabled: bool) -> tuple[bool, str]:
 
 def factory_reset() -> tuple[bool, str]:
     """Delete all user configurations, profiles and system boot config"""
-    errors = []
-
-    # Wipe user-space config files
-    for path in [CONFIG_FILE, PROFILES_FILE]:
-        if os.path.exists(path):
-            try:
-                os.remove(path)
-            except Exception as e:
-                errors.append(f"Failed to delete {os.path.basename(path)}: {e}")
-
-    # Wipe system config files (requires root via pkexec)
+    # Wipe system config files first (requires root via pkexec).
+    # Do not delete user configs if Polkit authorization is cancelled or fails.
     try:
         backend_path = "/usr/share/cpupower-gtk/backend.py"
         if not os.path.exists(backend_path):
@@ -132,9 +123,20 @@ def factory_reset() -> tuple[bool, str]:
         )
         if res.returncode != 0:
             err = (res.stderr or res.stdout or "").strip()
-            errors.append(f"Could not wipe system config: {err}")
+            if res.returncode in (126, 127) and not err:
+                return False, "Authorization cancelled."
+            return False, f"Could not wipe system config: {err or 'Authorization failed.'}"
     except Exception as e:
-        errors.append(f"Could not wipe system config: {e}")
+        return False, f"Could not wipe system config: {e}"
+
+    errors = []
+    temp_profile = os.path.expanduser("~/.config/cpupower-gtk/temp_profile.json")
+    for path in [CONFIG_FILE, PROFILES_FILE, temp_profile]:
+        if os.path.exists(path):
+            try:
+                os.remove(path)
+            except Exception as e:
+                errors.append(f"Failed to delete {os.path.basename(path)}: {e}")
 
     if errors:
         return False, "\n".join(errors)

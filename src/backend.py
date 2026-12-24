@@ -13,6 +13,14 @@ from settings import SYSTEM_CONFIG_FILES
 
 log = logging.getLogger(__name__)
 
+SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+GENERATED_CONFIG_MARKER = "# Generated automatically by cpupower-gtk"
+
+
+def _is_safe_token(val: object) -> bool:
+    """Return True if val is a non-empty safe identifier (no shell metacharacters)."""
+    return isinstance(val, str) and bool(SAFE_TOKEN_RE.fullmatch(val))
+
 
 def is_cpupower_installed() -> bool:
     """Check if cpupower command is installed on the system"""
@@ -128,15 +136,17 @@ def get_cpu_capabilities() -> dict:
                 return 0.0
 
         # Scan all cpufreq policies so hybrid CPUs (e.g. Zen 5/5c or Intel P/E)
-        # report the full hardware min/max range regardless of which core is policy0.
+        # report the full hardware and scaling min/max range regardless of which core is policy0.
         policy_dirs = sorted(glob.glob("/sys/devices/system/cpu/cpufreq/policy*")) or [policy0]
         hw_mins = [f for d in policy_dirs if (f := read_freq(d, "cpuinfo_min_freq")) > 0.0]
         hw_maxs = [f for d in policy_dirs if (f := read_freq(d, "cpuinfo_max_freq")) > 0.0]
+        sc_mins = [f for d in policy_dirs if (f := read_freq(d, "scaling_min_freq")) > 0.0]
+        sc_maxs = [f for d in policy_dirs if (f := read_freq(d, "scaling_max_freq")) > 0.0]
 
         caps["cpuinfo_min"] = min(hw_mins) if hw_mins else read_freq(policy0, "cpuinfo_min_freq")
         caps["cpuinfo_max"] = max(hw_maxs) if hw_maxs else read_freq(policy0, "cpuinfo_max_freq")
-        caps["scaling_min"] = read_freq(policy0, "scaling_min_freq")
-        caps["scaling_max"] = read_freq(policy0, "scaling_max_freq")
+        caps["scaling_min"] = min(sc_mins) if sc_mins else read_freq(policy0, "scaling_min_freq")
+        caps["scaling_max"] = max(sc_maxs) if sc_maxs else read_freq(policy0, "scaling_max_freq")
 
     # ── EPB (Intel Energy Performance Bias — Intel-only sysfs node) ────────
     epb_path = "/sys/devices/system/cpu/cpu0/power/energy_perf_bias"
@@ -300,13 +310,13 @@ def write_cpupower_config(settings: dict) -> None:
     """
     lines = [
         "# Configuration file for cpupower.service",
-        "# Generated automatically by cpupower-gtk",
+        GENERATED_CONFIG_MARKER,
         "# Do not edit by hand — use cpupower-gtk to make changes.",
         "",
     ]
 
     gov = settings.get("governor")
-    if gov:
+    if gov and _is_safe_token(gov):
         lines.append(f"GOVERNOR='{gov}'")
 
     use_fixed = settings.get("use_fixed_freq", False)
@@ -339,7 +349,7 @@ def write_cpupower_config(settings: dict) -> None:
     # Skip writing non-performance EPP when governor is 'performance' so the
     # upstream cpupower.service script doesn't fail with EINVAL on boot.
     epp = settings.get("epp")
-    if epp and not (gov == "performance" and epp != "performance"):
+    if epp and _is_safe_token(epp) and not (gov == "performance" and epp != "performance"):
         lines.append(f"EPP='{epp}'")
 
     # PERF_BIAS — Intel-only energy/performance bias register (0-15)
@@ -459,7 +469,23 @@ def apply_settings(settings: dict, save: bool = True) -> tuple[bool, str]:
         return False, "No settings to apply."
 
     caps = get_cpu_capabilities()
-    
+
+    # Validate governor and EPP tokens before touching hardware or writing system configs
+    raw_gov = settings.get("governor")
+    if raw_gov is not None and raw_gov != "":
+        if not _is_safe_token(raw_gov):
+            return False, f"Invalid governor value: '{raw_gov}'."
+        if caps["governors"] and raw_gov not in caps["governors"]:
+            return False, (
+                f"Governor '{raw_gov}' is not supported on this system. "
+                f"Available: {', '.join(caps['governors'])}"
+            )
+
+    raw_epp = settings.get("epp")
+    if raw_epp is not None and raw_epp != "":
+        if not _is_safe_token(raw_epp):
+            return False, f"Invalid EPP value: '{raw_epp}'."
+
     # 1. Apply Governor, min frequency, max frequency, or fixed frequency
     cpupower_args = []
     
@@ -548,7 +574,9 @@ def apply_settings(settings: dict, save: bool = True) -> tuple[bool, str]:
                         target_khz = int(fixed_freq_val * 1000)
                         if p_min > 0 and p_max > 0:
                             target_khz = max(p_min, min(p_max, target_khz))
-                        if not _write_single(f"{pdir}/scaling_setspeed", str(target_khz)):
+                        if not _write_single(f"{pdir}/scaling_governor", "userspace"):
+                            fallback_ok = False
+                        elif not _write_single(f"{pdir}/scaling_setspeed", str(target_khz)):
                             fallback_ok = False
                     else:
                         if emulate_fixed:
@@ -768,9 +796,53 @@ def get_preset_settings(preset: str, caps: dict) -> dict:
     return settings
 
 
+def _validate_user_config_path(config_path: str) -> tuple[bool, str]:
+    """Ensure --apply-user-config only reads inside the invoking user's ~/.config/cpupower-gtk."""
+    import pwd
+
+    real_cfg = os.path.realpath(config_path)
+    if not os.path.isfile(real_cfg):
+        return False, f"Config path {config_path} does not exist."
+
+    caller_home = None
+    pkexec_uid = os.environ.get("PKEXEC_UID")
+    sudo_user = os.environ.get("SUDO_USER")
+    if pkexec_uid and pkexec_uid.isdigit():
+        try:
+            caller_home = pwd.getpwuid(int(pkexec_uid)).pw_dir
+        except KeyError:
+            return False, "Unable to resolve invoking user."
+    elif sudo_user:
+        try:
+            caller_home = pwd.getpwnam(sudo_user).pw_dir
+        except KeyError:
+            return False, "Unable to resolve invoking user."
+
+    if caller_home:
+        allowed_dir = os.path.realpath(os.path.join(caller_home, ".config/cpupower-gtk"))
+        try:
+            if os.path.commonpath([real_cfg, allowed_dir]) != allowed_dir:
+                return False, "Config path must be inside ~/.config/cpupower-gtk/."
+        except ValueError:
+            return False, "Config path must be inside ~/.config/cpupower-gtk/."
+
+    return True, real_cfg
+
+
+def _is_cpupower_gtk_generated(path: str) -> bool:
+    """Return True if path contains the cpupower-gtk generated config marker."""
+    try:
+        with open(path, "r") as f:
+            header = f.read(512)
+        return GENERATED_CONFIG_MARKER in header
+    except Exception:
+        return False
+
+
 if __name__ == "__main__":
     # Handle Boot / Sleep Apply — prefer user JSON/auto-switch (authoritative), fallback to bash config
     if len(sys.argv) > 1 and sys.argv[1] == "--apply-saved":
+        logging.basicConfig(level=logging.INFO, format="[cpupower-gtk] %(levelname)s: %(message)s")
         settings = {}
 
         # 1. Try trusted user configurations first (recorded Polkit owner or admin group).
@@ -850,25 +922,25 @@ if __name__ == "__main__":
     elif len(sys.argv) > 2 and sys.argv[1] == "--apply-user-config":
         user_config_path = sys.argv[2]
         save_to_system = "--no-save" not in sys.argv[3:]
-        if os.path.exists(user_config_path):
-            try:
-                with open(user_config_path, "r") as f:
-                    settings = json.load(f)
-                if not settings:
-                    print("ERROR: Settings file is empty.", file=sys.stderr)
-                    sys.exit(1)
-                ok, msg = apply_settings(settings, save=save_to_system)
-                if ok:
-                    print(f"SUCCESS: {msg}")
-                    sys.exit(0)
-                else:
-                    print(f"ERROR: {msg}", file=sys.stderr)
-                    sys.exit(1)
-            except Exception as e:
-                print(f"ERROR: Failed to apply user config: {e}", file=sys.stderr)
+        path_ok, resolved_or_err = _validate_user_config_path(user_config_path)
+        if not path_ok:
+            print(f"ERROR: {resolved_or_err}", file=sys.stderr)
+            sys.exit(1)
+        try:
+            with open(resolved_or_err, "r") as f:
+                settings = json.load(f)
+            if not isinstance(settings, dict) or not settings:
+                print("ERROR: Settings file is empty or invalid.", file=sys.stderr)
                 sys.exit(1)
-        else:
-            print(f"ERROR: Config path {user_config_path} does not exist.", file=sys.stderr)
+            ok, msg = apply_settings(settings, save=save_to_system)
+            if ok:
+                print(f"SUCCESS: {msg}")
+                sys.exit(0)
+            else:
+                print(f"ERROR: {msg}", file=sys.stderr)
+                sys.exit(1)
+        except Exception as e:
+            print(f"ERROR: Failed to apply user config: {e}", file=sys.stderr)
             sys.exit(1)
             
     # Handle system config wipe (called by factory reset via pkexec)
@@ -885,16 +957,23 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"WARNING: Failed to disable cpupower.service: {e}", file=sys.stderr)
 
-        # 2. Wipe config files and recorded owner file
+        # 2. Wipe cpupower-gtk generated system config files and recorded owner file
         wiped = []
-        for path in list(SYSTEM_CONFIG_FILES) + [OWNER_FILE]:
-            if os.path.exists(path):
+        for path in SYSTEM_CONFIG_FILES:
+            if os.path.exists(path) and _is_cpupower_gtk_generated(path):
                 try:
                     os.remove(path)
                     wiped.append(path)
                 except Exception as e:
                     print(f"ERROR: Could not remove {path}: {e}", file=sys.stderr)
                     sys.exit(1)
+        if os.path.exists(OWNER_FILE):
+            try:
+                os.remove(OWNER_FILE)
+                wiped.append(OWNER_FILE)
+            except Exception as e:
+                print(f"ERROR: Could not remove {OWNER_FILE}: {e}", file=sys.stderr)
+                sys.exit(1)
         try:
             owner_dir = os.path.dirname(OWNER_FILE)
             if os.path.isdir(owner_dir) and not os.listdir(owner_dir):

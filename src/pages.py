@@ -2,10 +2,7 @@
 import os
 import logging
 from gi.repository import Gtk, Adw, Pango
-try:
-    from main import APP_VER
-except ImportError:
-    APP_VER = "1.0.8"
+from constants import APP_VER
 
 
 from widgets import (
@@ -294,7 +291,7 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
         is_intel = "INTEL" in cpu_name_upper
 
     cppc_data = _read_cppc_info()
-    if is_amd:
+    if is_amd and cppc_data:
         main_box.append(_build_section_header("AMD Collaborative Performance Control (CPPC)", "preferences-system-symbolic"))
         
         cppc_grid = Gtk.Grid()
@@ -316,7 +313,7 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
         main_box.append(grp_cppc)
 
     intel_data = _read_intel_pstate_info()
-    if is_intel:
+    if is_intel and intel_data:
         main_box.append(_build_section_header("Intel P-State (HWP) Telemetry", "preferences-system-symbolic"))
         
         intel_grid = Gtk.Grid()
@@ -353,13 +350,13 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
     core_grid.set_margin_bottom(24)
 
     clocks = system.get_live_cpu_clocks()
-    app._core_freq_cards = []
+    app._core_freq_cards = {}
 
-    for idx, clk in enumerate(clocks):
-        card = _build_frequency_card(f"Core {idx}", "computer-symbolic", clk)
-        app._core_freq_cards.append(card)
-        col = idx % 2
-        row = idx // 2
+    for pos, (cpu_idx, clk) in enumerate(sorted(clocks.items())):
+        card = _build_frequency_card(f"Core {cpu_idx}", "computer-symbolic", clk)
+        app._core_freq_cards[cpu_idx] = card
+        col = pos % 2
+        row = pos // 2
         core_grid.attach(card, col, row, 1, 1)
 
     main_box.append(core_grid)
@@ -501,7 +498,10 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
     main_box.append(_build_section_header("Power Automation", "battery-symbolic"))
 
     grp_automation = Adw.PreferencesGroup()
-    grp_automation.set_description("Automatically switch profiles based on power supply charging state")
+    grp_automation.set_description(
+        "Automatically switch profiles when AC power state changes "
+        "(live switching runs while the app is open; boot and wake always apply via systemd)"
+    )
 
     switch_auto = Adw.SwitchRow()
     switch_auto.set_title("Auto-switch profiles on power change")
@@ -525,42 +525,52 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
 
     main_box.append(grp_automation)
 
+    updating_automation = False
+
     def update_automation_dropdowns():
-        profiles = list(sorted(settings.load_profiles().keys()))
-        options = [
-            "Stock (No Profile)",
-            "Power Saving Preset",
-            "Balanced Preset",
-            "Max Performance Preset",
-        ] + profiles
-        option_keys = ["", "__power_saving__", "__balanced__", "__max_performance__"] + profiles
-
-        saved_ac = app.ui_settings.get("ac_profile", "")
-        saved_bat = app.ui_settings.get("battery_profile", "")
-
-        ac_row._option_keys = option_keys
-        bat_row._option_keys = option_keys
-
-        model_ac = Gtk.StringList.new(options)
-        model_bat = Gtk.StringList.new(options)
-
-        ac_row.set_model(model_ac)
-        bat_row.set_model(model_bat)
-
+        nonlocal updating_automation
+        updating_automation = True
         try:
-            ac_idx = option_keys.index(saved_ac)
-            ac_row.set_selected(ac_idx)
-        except ValueError:
-            ac_row.set_selected(0)
+            profiles = list(sorted(settings.load_profiles().keys()))
+            options = [
+                "No Auto-Switch (Keep Saved)",
+                "Power Saving Preset",
+                "Balanced Preset",
+                "Max Performance Preset",
+            ] + profiles
+            option_keys = ["", "__power_saving__", "__balanced__", "__max_performance__"] + profiles
 
-        try:
-            bat_idx = option_keys.index(saved_bat)
-            bat_row.set_selected(bat_idx)
-        except ValueError:
-            if not saved_bat and "__power_saving__" in option_keys:
-                bat_row.set_selected(1)
-            else:
+            saved_ac = app.ui_settings.get("ac_profile", "")
+            saved_bat = app.ui_settings.get("battery_profile", "")
+
+            ac_row._option_keys = option_keys
+            bat_row._option_keys = option_keys
+
+            model_ac = Gtk.StringList.new(options)
+            model_bat = Gtk.StringList.new(options)
+
+            ac_row.set_model(model_ac)
+            bat_row.set_model(model_bat)
+
+            try:
+                ac_idx = option_keys.index(saved_ac)
+                ac_row.set_selected(ac_idx)
+            except ValueError:
+                ac_row.set_selected(0)
+                if saved_ac:
+                    app.ui_settings["ac_profile"] = ""
+                    app._save_ui_settings()
+
+            try:
+                bat_idx = option_keys.index(saved_bat)
+                bat_row.set_selected(bat_idx)
+            except ValueError:
                 bat_row.set_selected(0)
+                if saved_bat:
+                    app.ui_settings["battery_profile"] = ""
+                    app._save_ui_settings()
+        finally:
+            updating_automation = False
 
     app.update_automation_dropdowns = update_automation_dropdowns
     update_automation_dropdowns()
@@ -573,12 +583,16 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
         bat_row.set_sensitive(active)
 
     def on_ac_selected(row, _spec):
+        if updating_automation:
+            return
         idx = row.get_selected()
         if hasattr(row, "_option_keys") and idx < len(row._option_keys):
             app.ui_settings["ac_profile"] = row._option_keys[idx]
             app._save_ui_settings()
 
     def on_bat_selected(row, _spec):
+        if updating_automation:
+            return
         idx = row.get_selected()
         if hasattr(row, "_option_keys") and idx < len(row._option_keys):
             app.ui_settings["battery_profile"] = row._option_keys[idx]
@@ -724,6 +738,10 @@ def _build_profiles_page(app) -> Gtk.ScrolledWindow:
                 pdesc += f" | Freq: Fixed {pdata['fixed_freq']/1000.0:.2f} GHz"
             elif "min_freq" in pdata and "max_freq" in pdata:
                 pdesc += f" | Freq: {pdata['min_freq']/1000.0:.2f} – {pdata['max_freq']/1000.0:.2f} GHz"
+            elif "min_freq" in pdata:
+                pdesc += f" | Min Freq: {pdata['min_freq']/1000.0:.2f} GHz"
+            elif "max_freq" in pdata:
+                pdesc += f" | Max Freq: {pdata['max_freq']/1000.0:.2f} GHz"
             if pdata.get("boost") is not None:
                 pdesc += " | Boost: On" if pdata["boost"] else " | Boost: Off"
             row.set_subtitle(pdesc)
@@ -1028,7 +1046,7 @@ def _build_frequency_page(app) -> Gtk.ScrolledWindow:
     main_box.append(_build_section_header("Frequency Scaling Range", "system-run-symbolic"))
 
     grp_range = Adw.PreferencesGroup()
-    grp_range.set_description("Set lower and upper clock speed boundaries. Values are saved and applied automatically.")
+    grp_range.set_description("Set lower and upper clock speed boundaries. Click Apply Settings to write changes to hardware.")
     main_box.append(grp_range)
 
     list_range = Gtk.ListBox()

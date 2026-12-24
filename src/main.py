@@ -8,9 +8,7 @@ import init_gi  # noqa: F401
 
 from gi.repository import Gtk, Adw, Gdk, Gio, GLib
 
-APP_ID = "com.marley.cpupower-gtk"
-APP_NAME = "cpupower-gtk"
-APP_VER = "1.0.8"
+from constants import APP_ID, APP_NAME, APP_VER
 
 import backend
 import system
@@ -56,6 +54,7 @@ class CpupowerApp(Adw.Application):
         self.applied_settings: dict = {}
         self._refresh_timer_id: int | None = None
         self._refreshing: bool = False
+        self._applying: bool = False
         self._current_toast: Adw.Toast | None = None
         self.ui_settings: dict = {
             "theme": "default",
@@ -172,11 +171,11 @@ class CpupowerApp(Adw.Application):
         # Start timer loop
         self._start_refresh_timer()
 
-        # Auto AC switch profile check
+        # Auto AC switch profile check (skip Polkit prompt if live hardware already matches)
         if self.ui_settings.get("auto_switch", False):
             current_ac = system.is_on_ac_power()
             self.last_ac_state = current_ac
-            self._apply_auto_power_profile(current_ac)
+            self._apply_auto_power_profile(current_ac, skip_if_matching=True)
 
     def do_shutdown(self) -> None:
         if self._refresh_timer_id is not None:
@@ -405,14 +404,15 @@ class CpupowerApp(Adw.Application):
             try:
                 temp = system.get_cpu_temperature()
                 clocks = system.get_live_cpu_clocks()
-                avg_clk = (sum(clocks) / len(clocks)) if clocks else None
+                online_clks = [v for v in clocks.values() if v is not None]
+                avg_clk = (sum(online_clks) / len(online_clks)) if online_clks else None
                 ticks = system.get_cpu_usage_ticks()
                 caps = backend.get_cpu_capabilities()
                 intel_data = _read_intel_pstate_info() if need_intel else {}
                 GLib.idle_add(self._on_refresh_done, temp, avg_clk, clocks, ticks, caps, intel_data)
             except Exception:
                 log.error("Refresh fetch error", exc_info=True)
-                GLib.idle_add(self._on_refresh_done, None, None, [], {}, {}, {})
+                GLib.idle_add(self._on_refresh_done, None, None, {}, {}, {}, {})
 
         threading.Thread(target=fetch, daemon=True).start()
 
@@ -420,13 +420,14 @@ class CpupowerApp(Adw.Application):
         self,
         temp: float | None,
         avg_clk: float | None,
-        clocks: list[float],
+        clocks: dict[int, float | None],
         ticks: dict,
         caps: dict,
         intel_data: dict | None = None,
     ) -> bool:
         self._refreshing = False
-        self.cpu_caps = caps
+        if caps:
+            self.cpu_caps = caps
 
         if self.btn_refresh:
             self.btn_refresh.set_sensitive(True)
@@ -490,11 +491,11 @@ class CpupowerApp(Adw.Application):
             if hasattr(self, "card_max_perf"):
                 self.card_max_perf._val_lbl.set_text(intel_data.get("max_perf_pct", "—"))
 
-        # 3. Update individual core cards
+        # 3. Update individual core cards (keyed by logical CPU index)
         if hasattr(self, "_core_freq_cards"):
-            for idx, card in enumerate(self._core_freq_cards):
-                freq = clocks[idx] if idx < len(clocks) else None
-                load = usages.get(f"cpu{idx}", 0.0) if ticks else None
+            for cpu_idx, card in self._core_freq_cards.items():
+                freq = clocks.get(cpu_idx)
+                load = usages.get(f"cpu{cpu_idx}") if ticks else None
                 card.update_core(freq, load)
 
         # 4. Update frequency slider row live badges
@@ -709,64 +710,131 @@ class CpupowerApp(Adw.Application):
 
         return settings
 
+    def _matches_live_hardware(self, target: dict) -> bool:
+        """Return True if the live CPU hardware state already matches target settings."""
+        caps = self.cpu_caps
+        if not caps or not target:
+            return False
+
+        cur_gov = caps.get("current_governor", "")
+        if target.get("governor") and cur_gov != target["governor"]:
+            return False
+
+        if caps.get("epp_available") and target.get("epp") and cur_gov != "performance":
+            if caps.get("current_epp", "") != target["epp"]:
+                return False
+
+        if caps.get("epb_available") and target.get("epb") is not None:
+            if caps.get("current_epb") != int(target["epb"]):
+                return False
+
+        if caps.get("boost_supported") and target.get("boost") is not None:
+            if bool(caps.get("boost_active")) != bool(target["boost"]):
+                return False
+
+        # Compare frequency bounds within a small tolerance (15 MHz) for kernel rounding
+        tol = 15.0
+        cur_min = caps.get("scaling_min", 0.0)
+        cur_max = caps.get("scaling_max", 0.0)
+        if target.get("use_fixed_freq") and target.get("fixed_freq") is not None:
+            fx = float(target["fixed_freq"])
+            if cur_max > 0 and abs(cur_max - fx) > tol:
+                return False
+            if "userspace" not in caps.get("governors", []) and cur_min > 0 and abs(cur_min - fx) > tol:
+                return False
+        else:
+            expected_min = float(target["min_freq"]) if target.get("min_freq") is not None else caps.get("cpuinfo_min", 0.0)
+            expected_max = float(target["max_freq"]) if target.get("max_freq") is not None else caps.get("cpuinfo_max", 0.0)
+            if expected_min > 0 and cur_min > 0 and abs(cur_min - expected_min) > tol:
+                return False
+            if expected_max > 0 and cur_max > 0 and abs(cur_max - expected_max) > tol:
+                return False
+
+        return True
+
+    def _run_pkexec_apply(self, payload: dict, save: bool, on_done) -> bool:
+        """Stage payload in a temp file, run pkexec backend in a worker thread, and clean up."""
+        temp_config_path = os.path.expanduser("~/.config/cpupower-gtk/temp_profile.json")
+        if not settings_module.atomic_write_json(temp_config_path, payload):
+            return False
+
+        self._applying = True
+        self._set_actions_sensitive(False)
+        self.btn_apply.set_label("Applying…")
+
+        backend_path = get_backend_path()
+        cmd = ["pkexec", backend_path, "--apply-user-config", temp_config_path]
+        if not save:
+            cmd.append("--no-save")
+
+        def worker():
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True)
+                if res.returncode == 0:
+                    GLib.idle_add(on_done, True, None)
+                else:
+                    GLib.idle_add(on_done, False, _format_pkexec_error(res))
+            except Exception as e:
+                GLib.idle_add(on_done, False, f"Execution failed: {e}")
+            finally:
+                try:
+                    if os.path.exists(temp_config_path):
+                        os.remove(temp_config_path)
+                except OSError:
+                    pass
+
+        threading.Thread(target=worker, daemon=True).start()
+        return True
+
     def on_settings_apply_clicked(self, _btn) -> None:
         """Write the UI configuration to hardware via Polkit (pkexec) elevation"""
-        if not self.btn_apply.get_sensitive():
+        if self._applying or getattr(self, "_resetting", False) or not self.btn_apply or not self.btn_apply.get_sensitive():
             return
         settings = self.get_settings_from_ui()
 
-        # Check diff (including deleted/cleared settings)
+        # Check diff against both saved state and live hardware so external drift can still be re-applied
         diff = {}
         all_keys = set(settings.keys()) | set(self.applied_settings.keys())
         for k in all_keys:
             if settings.get(k) != self.applied_settings.get(k):
                 diff[k] = settings.get(k)
 
-        if not diff and _btn is not None:
+        if not diff and self._matches_live_hardware(settings) and _btn is not None:
             self._show_toast("No changes to apply.", is_error=False)
             return
 
-        # Save configuration locally first
-        settings_module.save_settings(settings)
-
-        self._set_actions_sensitive(False)
-        self.btn_apply.set_label("Applying…")
-
-        backend_path = get_backend_path()
-        user_config_path = os.path.expanduser("~/.config/cpupower-gtk/settings.json")
-
-        def run_write_pkexec():
-            cmd = ["pkexec", backend_path, "--apply-user-config", user_config_path]
-            try:
-                res = subprocess.run(cmd, capture_output=True, text=True)
-                if res.returncode == 0:
-                    GLib.idle_add(self._on_apply_done, True, "Settings applied successfully.", settings)
-                else:
-                    GLib.idle_add(self._on_apply_done, False, _format_pkexec_error(res), settings)
-            except Exception as e:
-                GLib.idle_add(self._on_apply_done, False, f"Execution failed: {e}", settings)
-
-        threading.Thread(target=run_write_pkexec, daemon=True).start()
+        ok = self._run_pkexec_apply(
+            settings,
+            save=True,
+            on_done=lambda success, err: self._on_apply_done(
+                success, "Settings applied successfully." if success else err, settings
+            ),
+        )
+        if not ok:
+            self._show_toast("Failed to stage settings file.", is_error=True)
 
     def _on_apply_done(self, ok: bool, msg: str, settings: dict) -> bool:
+        self._applying = False
         self._set_actions_sensitive(True)
         self.btn_apply.set_label("Apply Settings")
         self._show_toast(msg, is_error=not ok)
 
         if ok:
+            settings_module.save_settings(settings)
             self.applied_settings = dict(settings)
             self.pending_settings = dict(settings)
             self._do_refresh_async()
-        else:
-            self._load_pending_settings_to_ui()
         return False
 
-    def _on_preset_applied_done(self, ok: bool, msg: str, settings: dict) -> bool:
+    def _on_preset_applied_done(self, ok: bool, msg: str, settings: dict, save: bool = True) -> bool:
+        self._applying = False
         self._set_actions_sensitive(True)
         self.btn_apply.set_label("Apply Settings")
         self._show_toast(msg, is_error=not ok)
 
         if ok:
+            if save:
+                settings_module.save_settings(settings)
             self.applied_settings = dict(settings)
             self.pending_settings = dict(settings)
             self._do_refresh_async()
@@ -799,44 +867,29 @@ class CpupowerApp(Adw.Application):
         self.apply_preset_to_ui("max-performance", save=True)
 
     def apply_preset_to_ui(self, preset: str, save: bool = True):
+        if self._applying or getattr(self, "_resetting", False) or not self.btn_apply:
+            return
         preset_settings = backend.get_preset_settings(preset, self.cpu_caps)
         if not preset_settings:
             self._show_toast("No matching preset options available for this CPU.", is_error=True)
             return
 
         # Replace pending settings cleanly so previous manual frequency overrides are cleared
-        self._set_actions_sensitive(False)
         self.pending_settings = dict(preset_settings)
         self._load_pending_settings_to_ui()
-        self._set_actions_sensitive(True)
 
-        if save:
-            self.on_settings_apply_clicked(None)
-        else:
-            self._set_actions_sensitive(False)
-            self.btn_apply.set_label("Applying…")
-            backend_path = get_backend_path()
-            temp_config_path = os.path.expanduser("~/.config/cpupower-gtk/temp_profile.json")
-            if not settings_module.atomic_write_json(temp_config_path, self.pending_settings):
-                self._show_toast("Failed to write temporary profile.", is_error=True)
-                self.btn_apply.set_label("Apply Settings")
-                self._set_actions_sensitive(True)
-                return
-
-            applied_copy = dict(self.pending_settings)
-
-            def go():
-                cmd = ["pkexec", backend_path, "--apply-user-config", temp_config_path, "--no-save"]
-                try:
-                    res = subprocess.run(cmd, capture_output=True, text=True)
-                    if res.returncode == 0:
-                        GLib.idle_add(self._on_preset_applied_done, True, "Preset applied successfully.", applied_copy)
-                    else:
-                        GLib.idle_add(self._on_preset_applied_done, False, _format_pkexec_error(res), {})
-                except Exception as e:
-                    GLib.idle_add(self._on_preset_applied_done, False, f"Execution failed: {e}", {})
-
-            threading.Thread(target=go, daemon=True).start()
+        applied_copy = self.get_settings_from_ui()
+        ok = self._run_pkexec_apply(
+            applied_copy,
+            save=save,
+            on_done=lambda success, err: self._on_preset_applied_done(
+                success, "Preset applied successfully." if success else err, applied_copy if success else {}, save
+            ),
+        )
+        if not ok:
+            self._show_toast("Failed to write temporary profile.", is_error=True)
+            self.pending_settings = dict(self.applied_settings)
+            self._load_pending_settings_to_ui()
 
     # ── Power automation AC / battery profile triggers ─────────────────────────
 
@@ -852,7 +905,7 @@ class CpupowerApp(Adw.Application):
             if self.ui_settings.get("auto_switch", False):
                 self._apply_auto_power_profile(current_ac)
 
-    def _apply_auto_power_profile(self, is_ac: bool) -> None:
+    def _apply_auto_power_profile(self, is_ac: bool, skip_if_matching: bool = False) -> None:
         profile_key = "ac_profile" if is_ac else "battery_profile"
         profile_name = self.ui_settings.get(profile_key, "")
 
@@ -860,70 +913,60 @@ class CpupowerApp(Adw.Application):
             return
 
         source_label = "AC power" if is_ac else "battery"
-        profiles = settings_module.load_profiles()
+        preset_map = {
+            "__power_saving__": ("power-saving", "Power Saving"),
+            "__balanced__": ("balanced", "Balanced"),
+            "__max_performance__": ("max-performance", "Max Performance"),
+        }
 
-        if profile_name == "__power_saving__":
-            self._show_toast(f"Applying Power Saving preset (on {source_label})", is_error=False)
-            self.apply_preset_to_ui("power-saving", save=False)
-        elif profile_name == "__balanced__":
-            self._show_toast(f"Applying Balanced preset (on {source_label})", is_error=False)
-            self.apply_preset_to_ui("balanced", save=False)
-        elif profile_name == "__max_performance__":
-            self._show_toast(f"Applying Max Performance preset (on {source_label})", is_error=False)
-            self.apply_preset_to_ui("max-performance", save=False)
-        elif profile_name in profiles:
+        if profile_name in preset_map:
+            preset_key, label = preset_map[profile_name]
+            target = backend.get_preset_settings(preset_key, self.cpu_caps)
+            if skip_if_matching and self._matches_live_hardware(target):
+                return
+            self._show_toast(f"Applying {label} preset (on {source_label})", is_error=False)
+            self.apply_preset_to_ui(preset_key, save=False)
+            return
+
+        profiles = settings_module.load_profiles()
+        if profile_name in profiles:
+            if skip_if_matching and self._matches_live_hardware(profiles[profile_name]):
+                return
             self._show_toast(f"Applying profile '{profile_name}' (on {source_label})", is_error=False)
             self.on_apply_custom_profile(profile_name, save=False)
 
     def on_apply_custom_profile(self, pname: str, save: bool = True) -> None:
-        if getattr(self, "_toggling_profile", False):
+        if self._applying or getattr(self, "_resetting", False) or not self.btn_apply:
             return
         profiles = settings_module.load_profiles()
         if pname not in profiles:
             return
 
-        self._toggling_profile = True
         pdata = dict(profiles[pname])
 
         # Replace pending settings cleanly so conflicting frequency keys never linger
         self.pending_settings = dict(pdata)
         self._load_pending_settings_to_ui()
 
-        self._set_actions_sensitive(False)
-        self.btn_apply.set_label("Applying…")
+        ok = self._run_pkexec_apply(
+            pdata,
+            save=save,
+            on_done=lambda success, err: self._on_custom_profile_applied(
+                success, f"Profile '{pname}' applied successfully." if success else err, pname, pdata, save
+            ),
+        )
+        if not ok:
+            self._show_toast("Failed to write temporary profile.", is_error=True)
+            self.pending_settings = dict(self.applied_settings)
+            self._load_pending_settings_to_ui()
 
-        backend_path = get_backend_path()
-        if save:
-            settings_module.save_settings(pdata)
-            config_path = os.path.expanduser("~/.config/cpupower-gtk/settings.json")
-            cmd = ["pkexec", backend_path, "--apply-user-config", config_path]
-        else:
-            temp_config_path = os.path.expanduser("~/.config/cpupower-gtk/temp_profile.json")
-            if not settings_module.atomic_write_json(temp_config_path, pdata):
-                self._toggling_profile = False
-                self.btn_apply.set_label("Apply Settings")
-                self._set_actions_sensitive(True)
-                self._show_toast("Failed to write temporary profile.", is_error=True)
-                return
-            cmd = ["pkexec", backend_path, "--apply-user-config", temp_config_path, "--no-save"]
-
-        def go():
-            try:
-                res = subprocess.run(cmd, capture_output=True, text=True)
-                if res.returncode == 0:
-                    GLib.idle_add(self._on_custom_profile_applied, True, f"Profile '{pname}' applied successfully.", pname, pdata)
-                else:
-                    GLib.idle_add(self._on_custom_profile_applied, False, _format_pkexec_error(res), pname, pdata)
-            except Exception as e:
-                GLib.idle_add(self._on_custom_profile_applied, False, str(e), pname, pdata)
-
-        threading.Thread(target=go, daemon=True).start()
-
-    def _on_custom_profile_applied(self, ok: bool, msg: str, pname: str, pdata: dict) -> bool:
-        self._toggling_profile = False
+    def _on_custom_profile_applied(self, ok: bool, msg: str, pname: str, pdata: dict, save: bool = True) -> bool:
+        self._applying = False
         self.btn_apply.set_label("Apply Settings")
         self._set_actions_sensitive(True)
         if ok:
+            if save:
+                settings_module.save_settings(pdata)
             self.applied_settings = dict(pdata)
             self.pending_settings = dict(pdata)
             self._show_toast(msg, is_error=False)
@@ -1016,7 +1059,7 @@ class CpupowerApp(Adw.Application):
         dialog.present(self.win)
 
     def _do_factory_reset(self) -> None:
-        if getattr(self, "_resetting", False):
+        if self._applying or getattr(self, "_resetting", False):
             return
         self._resetting = True
         self._set_actions_sensitive(False)
