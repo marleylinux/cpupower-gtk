@@ -712,45 +712,7 @@ class CpupowerApp(Adw.Application):
 
     def _matches_live_hardware(self, target: dict) -> bool:
         """Return True if the live CPU hardware state already matches target settings."""
-        caps = self.cpu_caps
-        if not caps or not target:
-            return False
-
-        cur_gov = caps.get("current_governor", "")
-        if target.get("governor") and cur_gov != target["governor"]:
-            return False
-
-        if caps.get("epp_available") and target.get("epp") and cur_gov != "performance":
-            if caps.get("current_epp", "") != target["epp"]:
-                return False
-
-        if caps.get("epb_available") and target.get("epb") is not None:
-            if caps.get("current_epb") != int(target["epb"]):
-                return False
-
-        if caps.get("boost_supported") and target.get("boost") is not None:
-            if bool(caps.get("boost_active")) != bool(target["boost"]):
-                return False
-
-        # Compare frequency bounds within a small tolerance (15 MHz) for kernel rounding
-        tol = 15.0
-        cur_min = caps.get("scaling_min", 0.0)
-        cur_max = caps.get("scaling_max", 0.0)
-        if target.get("use_fixed_freq") and target.get("fixed_freq") is not None:
-            fx = float(target["fixed_freq"])
-            if cur_max > 0 and abs(cur_max - fx) > tol:
-                return False
-            if "userspace" not in caps.get("governors", []) and cur_min > 0 and abs(cur_min - fx) > tol:
-                return False
-        else:
-            expected_min = float(target["min_freq"]) if target.get("min_freq") is not None else caps.get("cpuinfo_min", 0.0)
-            expected_max = float(target["max_freq"]) if target.get("max_freq") is not None else caps.get("cpuinfo_max", 0.0)
-            if expected_min > 0 and cur_min > 0 and abs(cur_min - expected_min) > tol:
-                return False
-            if expected_max > 0 and cur_max > 0 and abs(cur_max - expected_max) > tol:
-                return False
-
-        return True
+        return backend.matches_live_hardware(self.cpu_caps, target)
 
     def _run_pkexec_apply(self, payload: dict, save: bool, on_done) -> bool:
         """Stage payload in a temp file, run pkexec backend in a worker thread, and clean up."""

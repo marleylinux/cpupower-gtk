@@ -1,6 +1,6 @@
 # Maintainer: Marley <warburtonmarley@proton.me>
 pkgname=cpupower-gtk
-pkgver=1.0.9
+pkgver=1.0.10
 pkgrel=1
 
 pkgdesc="GTK4/Libadwaita graphical interface for cpupower CPU power management"

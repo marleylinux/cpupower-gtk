@@ -48,6 +48,7 @@ def get_cpu_capabilities() -> dict:
         "cpuinfo_max": 0.0,
         "scaling_min": 0.0,
         "scaling_max": 0.0,
+        "policies": [],
         "boost_supported": False,
         "boost_active": False,
         # Detected vendor string ("amd" | "intel" | "")
@@ -138,11 +139,33 @@ def get_cpu_capabilities() -> dict:
         # Scan all cpufreq policies so hybrid CPUs (e.g. Zen 5/5c or Intel P/E)
         # report the full hardware and scaling min/max range regardless of which core is policy0.
         policy_dirs = sorted(glob.glob("/sys/devices/system/cpu/cpufreq/policy*")) or [policy0]
-        hw_mins = [f for d in policy_dirs if (f := read_freq(d, "cpuinfo_min_freq")) > 0.0]
-        hw_maxs = [f for d in policy_dirs if (f := read_freq(d, "cpuinfo_max_freq")) > 0.0]
-        sc_mins = [f for d in policy_dirs if (f := read_freq(d, "scaling_min_freq")) > 0.0]
-        sc_maxs = [f for d in policy_dirs if (f := read_freq(d, "scaling_max_freq")) > 0.0]
+        policies = []
+        hw_mins = []
+        hw_maxs = []
+        sc_mins = []
+        sc_maxs = []
+        for d in policy_dirs:
+            p_hw_min = read_freq(d, "cpuinfo_min_freq")
+            p_hw_max = read_freq(d, "cpuinfo_max_freq")
+            p_sc_min = read_freq(d, "scaling_min_freq")
+            p_sc_max = read_freq(d, "scaling_max_freq")
+            if p_hw_min > 0.0:
+                hw_mins.append(p_hw_min)
+            if p_hw_max > 0.0:
+                hw_maxs.append(p_hw_max)
+            if p_sc_min > 0.0:
+                sc_mins.append(p_sc_min)
+            if p_sc_max > 0.0:
+                sc_maxs.append(p_sc_max)
+            if any(v > 0.0 for v in (p_hw_min, p_hw_max, p_sc_min, p_sc_max)):
+                policies.append({
+                    "cpuinfo_min": p_hw_min,
+                    "cpuinfo_max": p_hw_max,
+                    "scaling_min": p_sc_min,
+                    "scaling_max": p_sc_max,
+                })
 
+        caps["policies"] = policies
         caps["cpuinfo_min"] = min(hw_mins) if hw_mins else read_freq(policy0, "cpuinfo_min_freq")
         caps["cpuinfo_max"] = max(hw_maxs) if hw_maxs else read_freq(policy0, "cpuinfo_max_freq")
         caps["scaling_min"] = min(sc_mins) if sc_mins else read_freq(policy0, "scaling_min_freq")
@@ -270,7 +293,7 @@ def parse_cpupower_config(path: str) -> dict:
                     continue
                 if "=" in line:
                     k, v = line.split("=", 1)
-                    k = k.strip()
+                    k = k.strip().upper()
                     v = v.strip().strip("'\"")
                     if k == "GOVERNOR":
                         settings["governor"] = v
@@ -331,19 +354,20 @@ def write_cpupower_config(settings: dict) -> None:
             emulate_fixed = True
 
     if use_fixed and fixed_freq is not None and not emulate_fixed:
-        lines.append(f"FREQ='{int(fixed_freq * 1000)}kHz'")
+        lines.append(f"FREQ='{int(float(fixed_freq) * 1000)}kHz'")
     else:
         if emulate_fixed:
-            lines.append(f"MIN_FREQ='{int(fixed_freq * 1000)}kHz'")
-            lines.append(f"MAX_FREQ='{int(fixed_freq * 1000)}kHz'")
+            fixed_khz = int(float(fixed_freq) * 1000)
+            lines.append(f"MIN_FREQ='{fixed_khz}kHz'")
+            lines.append(f"MAX_FREQ='{fixed_khz}kHz'")
         else:
             min_freq = settings.get("min_freq")
             if min_freq is not None:
-                lines.append(f"MIN_FREQ='{int(min_freq * 1000)}kHz'")
+                lines.append(f"MIN_FREQ='{int(float(min_freq) * 1000)}kHz'")
 
             max_freq = settings.get("max_freq")
             if max_freq is not None:
-                lines.append(f"MAX_FREQ='{int(max_freq * 1000)}kHz'")
+                lines.append(f"MAX_FREQ='{int(float(max_freq) * 1000)}kHz'")
 
     # EPP — Energy Performance Preference (AMD amd-pstate-epp / Intel HWP).
     # Skip writing non-performance EPP when governor is 'performance' so the
@@ -485,6 +509,26 @@ def apply_settings(settings: dict, save: bool = True) -> tuple[bool, str]:
     if raw_epp is not None and raw_epp != "":
         if not _is_safe_token(raw_epp):
             return False, f"Invalid EPP value: '{raw_epp}'."
+
+    # Validate numeric fields before touching hardware or writing system configs
+    for freq_key in ("fixed_freq", "min_freq", "max_freq"):
+        raw_val = settings.get(freq_key)
+        if raw_val is not None:
+            try:
+                parsed_freq = float(raw_val)
+                if parsed_freq <= 0.0:
+                    return False, f"Invalid {freq_key} value: '{raw_val}'."
+            except (TypeError, ValueError):
+                return False, f"Invalid {freq_key} value: '{raw_val}'."
+
+    raw_epb = settings.get("epb")
+    if raw_epb is not None:
+        try:
+            parsed_epb = int(raw_epb)
+            if not (0 <= parsed_epb <= 15):
+                return False, f"Invalid EPB value: '{raw_epb}' (must be 0 to 15)."
+        except (TypeError, ValueError):
+            return False, f"Invalid EPB value: '{raw_epb}'."
 
     # 1. Apply Governor, min frequency, max frequency, or fixed frequency
     cpupower_args = []
@@ -794,6 +838,96 @@ def get_preset_settings(preset: str, caps: dict) -> dict:
             settings["boost"] = True
 
     return settings
+
+
+def matches_live_hardware(caps: dict, target: dict, tol: float = 15.0) -> bool:
+    """Return True if live CPU hardware state already matches target settings.
+
+    When per policy limits are present in caps, each policy is compared against
+    its own hardware clamped min/max bounds so hybrid CPUs do not false negative.
+    """
+    if not caps or not target:
+        return False
+
+    cur_gov = caps.get("current_governor", "")
+    if target.get("governor") and cur_gov != target["governor"]:
+        return False
+
+    if caps.get("epp_available") and target.get("epp") and cur_gov != "performance":
+        if caps.get("current_epp", "") != target["epp"]:
+            return False
+
+    if caps.get("epb_available") and target.get("epb") is not None:
+        try:
+            if caps.get("current_epb") != int(target["epb"]):
+                return False
+        except (TypeError, ValueError):
+            return False
+
+    if caps.get("boost_supported") and target.get("boost") is not None:
+        if bool(caps.get("boost_active")) != bool(target["boost"]):
+            return False
+
+    use_fixed = bool(target.get("use_fixed_freq")) and target.get("fixed_freq") is not None
+    emulate_fixed = use_fixed and ("userspace" not in caps.get("governors", []))
+
+    try:
+        fixed_val = float(target["fixed_freq"]) if use_fixed else None
+        req_min = float(target["min_freq"]) if target.get("min_freq") is not None else None
+        req_max = float(target["max_freq"]) if target.get("max_freq") is not None else None
+    except (TypeError, ValueError):
+        return False
+
+    policies = caps.get("policies") or []
+    if policies:
+        for pol in policies:
+            p_hw_min = float(pol.get("cpuinfo_min", 0.0))
+            p_hw_max = float(pol.get("cpuinfo_max", 0.0))
+            p_sc_min = float(pol.get("scaling_min", 0.0))
+            p_sc_max = float(pol.get("scaling_max", 0.0))
+
+            if use_fixed and fixed_val is not None:
+                expected = fixed_val
+                if p_hw_min > 0.0 and p_hw_max > 0.0:
+                    expected = max(p_hw_min, min(p_hw_max, expected))
+                if p_sc_max > 0.0 and abs(p_sc_max - expected) > tol:
+                    return False
+                if emulate_fixed and p_sc_min > 0.0 and abs(p_sc_min - expected) > tol:
+                    return False
+            else:
+                expected_min = req_min if req_min is not None else p_hw_min
+                expected_max = req_max if req_max is not None else p_hw_max
+                if p_hw_min > 0.0 and p_hw_max > 0.0:
+                    if expected_min > 0.0:
+                        expected_min = max(p_hw_min, min(p_hw_max, expected_min))
+                    if expected_max > 0.0:
+                        expected_max = max(p_hw_min, min(p_hw_max, expected_max))
+                if expected_min > 0.0 and expected_max > 0.0 and expected_min > expected_max:
+                    expected_min = expected_max
+
+                if expected_min > 0.0 and p_sc_min > 0.0 and abs(p_sc_min - expected_min) > tol:
+                    return False
+                if expected_max > 0.0 and p_sc_max > 0.0 and abs(p_sc_max - expected_max) > tol:
+                    return False
+        return True
+
+    # Fallback when per policy bounds are not present
+    cur_min = float(caps.get("scaling_min", 0.0))
+    cur_max = float(caps.get("scaling_max", 0.0))
+    if use_fixed and fixed_val is not None:
+        if cur_max > 0.0 and abs(cur_max - fixed_val) > tol:
+            return False
+        if emulate_fixed and cur_min > 0.0 and abs(cur_min - fixed_val) > tol:
+            return False
+    else:
+        expected_min = req_min if req_min is not None else float(caps.get("cpuinfo_min", 0.0))
+        expected_max = req_max if req_max is not None else float(caps.get("cpuinfo_max", 0.0))
+        if expected_min > 0.0 and cur_min > 0.0 and abs(cur_min - expected_min) > tol:
+            return False
+        if expected_max > 0.0 and cur_max > 0.0 and abs(cur_max - expected_max) > tol:
+            return False
+
+    return True
 
 
 def _validate_user_config_path(config_path: str) -> tuple[bool, str]:

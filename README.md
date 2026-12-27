@@ -11,10 +11,10 @@ GTK4 frontend for cpupower. Just lets you adjust CPU governors, frequency limits
 - Dashboard showing active governor, driver, temperatures, and live core speeds
 - Tune frequency limits dynamically (min/max range or fixed frequency override)
 - Dynamic conflict resolution (adjusting one slider automatically clears conflicting settings, no grayed out inputs)
-- Adjust energy preferences (EPP for AMD, EPB for Intel) based on what CPU you have
+- Adjust energy preferences (EPP for AMD and Intel HWP, EPB for Intel) based on what CPU you have
 - Toggles for Core Boost / Intel Turbo Boost
 - Save custom configuration profiles and switch between them easily
-- Auto switch profiles when you plug or unplug the charger
+- Auto switch profiles when you plug or unplug the charger (live switching runs while the app is open, and boot/wake applies via systemd)
 - Works after sleep (restores your active settings automatically when the machine wakes up)
 - Integrates directly with the official systemd `cpupower.service` to apply settings on boot
 

@@ -2,7 +2,7 @@
 import os
 import logging
 from gi.repository import Gtk, Adw, Pango
-from constants import APP_VER
+from constants import APP_VER, RESERVED_PROFILE_NAMES
 
 
 from widgets import (
@@ -433,11 +433,29 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
         except ValueError:
             epp_row.set_selected(0)
 
-        if len(epps) == 1:
-            epp_row.set_subtitle(
-                epp_subtitle
-                + " — only one option available with the current governor/driver mode"
-            )
+        normal_epp_subtitle = (
+            epp_subtitle + " (only one option available with the current governor/driver mode)"
+            if len(epps) == 1
+            else epp_subtitle
+        )
+        locked_epp_subtitle = (
+            epp_subtitle + " (Locked to performance while the performance governor is selected)"
+        )
+
+        def _sync_epp_row_for_governor(*_args):
+            if not app.cpu_caps.get("epp_available"):
+                return
+            sel_idx = gov_row.get_selected()
+            sel_gov = governors[sel_idx] if governors and sel_idx < len(governors) else ""
+            if sel_gov == "performance":
+                epp_row.set_sensitive(False)
+                epp_row.set_subtitle(locked_epp_subtitle)
+            else:
+                epp_row.set_sensitive(True)
+                epp_row.set_subtitle(normal_epp_subtitle)
+
+        gov_row.connect("notify::selected", _sync_epp_row_for_governor)
+        _sync_epp_row_for_governor()
         app.settings_epp_row = epp_row
     else:
         epp_row.set_sensitive(False)
@@ -463,9 +481,16 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
         epb_adj = Gtk.Adjustment(value=float(current_epb), lower=0.0, upper=15.0, step_increment=1.0, page_increment=3.0, page_size=0.0)
         epb_scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=epb_adj)
         epb_scale.set_draw_value(True)
+        epb_scale.set_digits(0)
+        epb_scale.set_round_digits(0)
         epb_scale.set_value_pos(Gtk.PositionType.RIGHT)
         epb_scale.set_size_request(200, -1)
         epb_scale.set_valign(Gtk.Align.CENTER)
+
+        epb_scroll = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.BOTH_AXES)
+        epb_scroll.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        epb_scroll.connect("scroll", lambda *args: True)
+        epb_scale.add_controller(epb_scroll)
 
         epb_action_row.add_suffix(epb_scale)
         app.settings_epb_scale = epb_scale
@@ -781,10 +806,13 @@ def _build_profiles_page(app) -> Gtk.ScrolledWindow:
     app.refresh_profiles = refresh_profiles
     refresh_profiles()
 
-    def on_save_clicked(_btn):
+    def on_save_clicked(_widget):
         name = name_row.get_text().strip()
         if not name:
             app._show_toast("Profile name cannot be empty.", is_error=True)
+            return
+        if name in RESERVED_PROFILE_NAMES:
+            app._show_toast("That profile name is reserved.", is_error=True)
             return
 
         active_settings = app.get_settings_from_ui()
@@ -802,6 +830,7 @@ def _build_profiles_page(app) -> Gtk.ScrolledWindow:
             app.update_automation_dropdowns()
 
     btn_save.connect("clicked", on_save_clicked)
+    name_row.connect("entry-activated", on_save_clicked)
 
     return scrolled
 

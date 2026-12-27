@@ -134,21 +134,6 @@ window.cpupower-win {
     margin-left: 8px;
 }
 
-@keyframes status-pulse {
-    0% {
-        background-color: color-mix(in srgb, var(--semantic-green) 20%, transparent);
-        border-color: color-mix(in srgb, var(--semantic-green) 40%, transparent);
-    }
-    50% {
-        background-color: color-mix(in srgb, var(--semantic-green) 40%, transparent);
-        border-color: color-mix(in srgb, var(--semantic-green) 80%, transparent);
-    }
-    100% {
-        background-color: color-mix(in srgb, var(--semantic-green) 20%, transparent);
-        border-color: color-mix(in srgb, var(--semantic-green) 40%, transparent);
-    }
-}
-
 .live-status-pill {
     background-color: color-mix(in srgb, var(--semantic-green) 20%, transparent);
     color: var(--semantic-green-fg);
@@ -220,13 +205,6 @@ window.cpupower-win {
     padding: 2px 6px;
 }
 
-.monitor-limit-badge.bottleneck {
-    background-color: color-mix(in srgb, var(--semantic-red) 20%, transparent);
-    color: var(--semantic-red-fg);
-    border-color: color-mix(in srgb, var(--semantic-red) 50%, transparent);
-    animation: status-pulse 2s infinite cubic-bezier(0.4, 0, 0.2, 1);
-}
-
 .monitor-value-label {
     font-size: 24px;
     font-weight: 900;
@@ -281,11 +259,6 @@ progressbar.usage-bar.medium progress {
 progressbar.usage-bar.high progress {
     background-color: var(--semantic-red);
     box-shadow: 0 0 12px color-mix(in srgb, var(--semantic-red) 30%, transparent);
-}
-
-progressbar.usage-bar.bottleneck progress {
-    background-color: var(--semantic-red);
-    box-shadow: 0 0 20px color-mix(in srgb, var(--semantic-red) 70%, transparent);
 }
 
 /* ─── Slider Rows (Frequency Page) ────────────────────────── */
@@ -610,28 +583,6 @@ progressbar.usage-bar.bottleneck progress {
     background-color: color-mix(in srgb, var(--semantic-red) 18%, transparent);
     color: var(--semantic-red-fg);
     border: 1px solid color-mix(in srgb, var(--semantic-red) 38%, transparent);
-}
-
-/* ─── Diagnostics Warning Banner ─────────────────────────── */
-.diagnostic-warning-row {
-    background-color: color-mix(in srgb, var(--warning-red) 12%, transparent);
-    border: 1px solid color-mix(in srgb, var(--warning-red) 35%, transparent);
-    border-radius: 12px;
-    padding: 16px;
-    margin: 8px 0;
-    transition: all 0.3s ease;
-}
-
-.diagnostic-warning-row label.title {
-    color: var(--warning-red-fg);
-    font-weight: 800;
-    font-size: 16px;
-}
-
-.diagnostic-warning-row label.subtitle {
-    color: color-mix(in srgb, var(--window-fg-color) 80%, transparent);
-    font-size: 13px;
-    margin-top: 4px;
 }
 
 /* ─── Slider Rows Custom Styling ──────────────────────────── */
