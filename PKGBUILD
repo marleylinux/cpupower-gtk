@@ -10,7 +10,7 @@ license=('GPL-3.0-only')
 install=cpupower-gtk.install
 depends=('python>=3.11' 'python-gobject' 'gtk4>=4.16' 'libadwaita>=1.6' 'cpupower' 'polkit')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/marleylinux/cpupower-gtk/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('2a26520429f72187ddc53cbb4d7ea22c0128a98b9bb198ea6d3efb5133f5b20d')
+sha256sums=('744489bfe406a11486c22035331b647d96ac5570c05bfe4cb359e20bf6cb1a71')
 
 
 package() {
