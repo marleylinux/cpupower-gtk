@@ -29,7 +29,7 @@ SIDEBAR_CATEGORIES: list[tuple[str, str, list[tuple[str, str, str, str]]]] = [
             (
                 "frequency",
                 "Frequency",
-                "media-flash-symbolic",
+                "power-profile-performance-symbolic",
                 "frequency clock speed min max fixed limit override ghz mhz scaling range",
             ),
             (
@@ -43,15 +43,16 @@ SIDEBAR_CATEGORIES: list[tuple[str, str, list[tuple[str, str, str, str]]]] = [
 ]
 
 SETTINGS_KEYWORDS = (
-    "settings governor epp epb boost turbo energy preference bias automation "
-    "power ac battery auto switch startup service boot factory reset about"
+    "settings preferences accent theme color dark light profile governor epp epb "
+    "boost turbo energy preference bias automation power ac battery auto switch "
+    "startup service boot factory reset about"
 )
 
 
 def build_main_window(app) -> Adw.ApplicationWindow:
     """Build the main app window with collapsible sidebar, search, and Refresh pill."""
     win = Adw.ApplicationWindow(application=app)
-    win.set_default_size(1100, 780)
+    win.set_default_size(1120, 800)
     win.set_title("cpupower-gtk")
     win.add_css_class("cpupower-win")
 
@@ -308,6 +309,9 @@ def build_main_window(app) -> Adw.ApplicationWindow:
             else:
                 info["header_btn"].remove_css_class("has-active")
 
+        if split_view.get_collapsed():
+            split_view.set_show_sidebar(False)
+
     btn_settings.connect("clicked", lambda _b: _select_page("settings"))
 
     # Live keyword search across top items + collapsible categories
@@ -344,6 +348,9 @@ def build_main_window(app) -> Adw.ApplicationWindow:
         settings_match = (not tokens) or all(t in SETTINGS_KEYWORDS for t in tokens)
         if settings_match and tokens:
             any_visible = True
+            btn_settings.add_css_class("search-match")
+        else:
+            btn_settings.remove_css_class("search-match")
 
         empty_search.set_visible(bool(tokens) and not any_visible)
 
@@ -468,9 +475,15 @@ def build_main_window(app) -> Adw.ApplicationWindow:
         app.on_max_performance_clicked,
     )
 
-    btn_apply = Gtk.Button(label="Apply Settings")
+    btn_apply = Gtk.Button()
     btn_apply.add_css_class("apply-btn")
     btn_apply.set_tooltip_text("Write tunings to hardware (Ctrl+S)")
+    apply_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    apply_inner.set_halign(Gtk.Align.CENTER)
+    apply_inner.append(Gtk.Image.new_from_icon_name("object-select-symbolic"))
+    app.btn_apply_label = Gtk.Label(label="Apply Settings")
+    apply_inner.append(app.btn_apply_label)
+    btn_apply.set_child(apply_inner)
     btn_apply.connect("clicked", app.on_settings_apply_clicked)
 
     app.btn_apply = btn_apply
@@ -495,6 +508,10 @@ def build_main_window(app) -> Adw.ApplicationWindow:
     toast_overlay.set_child(split_view)
     win.set_content(toast_overlay)
     app.toast_overlay = toast_overlay
+
+    bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 780sp"))
+    bp.add_setter(split_view, "collapsed", True)
+    win.add_breakpoint(bp)
 
     # Main Application Menu
     gmenu = Gio.Menu.new()

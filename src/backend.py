@@ -2,6 +2,8 @@
 """Backend CPU controller interface for cpupower-gtk"""
 import os
 import sys
+if os.geteuid() == 0:
+    sys.dont_write_bytecode = True
 import re
 import json
 import logging
@@ -907,7 +909,8 @@ def matches_live_hardware(caps: dict, target: dict, tol: float = 15.0) -> bool:
 
                 if expected_min > 0.0 and p_sc_min > 0.0 and abs(p_sc_min - expected_min) > tol:
                     return False
-                if expected_max > 0.0 and p_sc_max > 0.0 and abs(p_sc_max - expected_max) > tol:
+                skip_boost_max = (target.get("boost") is False) and (req_max is None)
+                if not skip_boost_max and expected_max > 0.0 and p_sc_max > 0.0 and abs(p_sc_max - expected_max) > tol:
                     return False
         return True
 
@@ -924,7 +927,8 @@ def matches_live_hardware(caps: dict, target: dict, tol: float = 15.0) -> bool:
         expected_max = req_max if req_max is not None else float(caps.get("cpuinfo_max", 0.0))
         if expected_min > 0.0 and cur_min > 0.0 and abs(cur_min - expected_min) > tol:
             return False
-        if expected_max > 0.0 and cur_max > 0.0 and abs(cur_max - expected_max) > tol:
+        skip_boost_max = (target.get("boost") is False) and (req_max is None)
+        if not skip_boost_max and expected_max > 0.0 and cur_max > 0.0 and abs(cur_max - expected_max) > tol:
             return False
 
     return True
@@ -1085,7 +1089,7 @@ if __name__ == "__main__":
                 ["systemctl", "is-enabled", "cpupower.service"],
                 capture_output=True, text=True
             )
-            if res_chk.stdout.strip() == "enabled":
+            if res_chk.stdout.strip() in ("enabled", "enabled-runtime"):
                 subprocess.run(["systemctl", "disable", "--now", "cpupower.service"], capture_output=True)
                 print("[cpupower-gtk] Disabled cpupower.service successfully.")
         except Exception as e:

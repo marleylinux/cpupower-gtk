@@ -8,7 +8,7 @@ import init_gi  # noqa: F401
 
 from gi.repository import Gtk, Adw, Gdk, Gio, GLib
 
-from constants import APP_ID, APP_NAME, APP_VER
+from constants import APP_ID, APP_NAME, APP_VER, ISSUE_URL, REPO_URL, THEME_PALETTES
 
 import backend
 import system
@@ -142,6 +142,10 @@ class CpupowerApp(Adw.Application):
             self.win = Adw.ApplicationWindow(application=self)
             self.win.set_default_size(620, 560)
             self.win.set_title("cpupower-gtk")
+            self.win.add_css_class("cpupower-win")
+            self.win.set_icon_name(APP_ID)
+            GLib.set_prgname(APP_ID)
+            GLib.set_application_name(APP_NAME)
             missing_page = ui_module.build_dependency_missing_page(self)
             self.win.set_content(missing_page)
             self.win.present()
@@ -251,105 +255,39 @@ class CpupowerApp(Adw.Application):
     @staticmethod
     def build_theme_css(color: str) -> str:
         """Build modern GTK 4.16+ / Libadwaita 1.6+ CSS variables for the chosen accent theme."""
-        theme_palettes = {
-            "default": {
-                "accent": None,
-                "cpu_fg": "#4cc9f0",
-            },
-            "ryzen": {
-                "accent": "#ff3b30",
-                "cpu_fg": "#ffd60a",
-            },
-            "geforce": {
-                "accent": "#76ff03",
-                "accent_fg": "#111111",
-                "cpu_fg": "#00e5ff",
-            },
-            "intel": {
-                "accent": "#0071e3",
-                "cpu_fg": "#ffea00",
-            },
-            "arch": {
-                "accent": "#1793d1",
-                "cpu_fg": "#bf5af2",
-            },
-            "saints": {
-                "accent": "#af52de",
-                "cpu_fg": "#ff3700",
-            },
-            "noctua": {
-                "accent": "#9c6644",
-                "cpu_fg": "#e63946",
-            },
-        }
-
-        tag_palettes = {
-            "ryzen": {
-                "amd": "#ed0022", "intel": "#0071c5", "system": "#bf5af2",
-                "live": "#30d158", "energy": "#28a745", "perf": "#ff9500",
-            },
-            "intel": {
-                "amd": "#ed0022", "intel": "#0071c5", "system": "#5ac8fa",
-                "live": "#30d158", "energy": "#34c759", "perf": "#af52de",
-            },
-            "arch": {
-                "amd": "#f4a261", "intel": "#34e8eb", "system": "#1793d1",
-                "live": "#30d158", "energy": "#a8e6cf", "perf": "#e63946",
-            },
-            "geforce": {
-                "amd": "#ccff00", "intel": "#00e5ff", "system": "#76b900",
-                "live": "#30d158", "energy": "#00c853", "perf": "#d50000",
-            },
-            "saints": {
-                "amd": "#ffd700", "intel": "#00bfff", "system": "#af52de",
-                "live": "#30d158", "energy": "#00fa9a", "perf": "#ff4500",
-            },
-            "noctua": {
-                "amd": "#ddb892", "intel": "#bde0fe", "system": "#9c6644",
-                "live": "#30d158", "energy": "#a3b18a", "perf": "#e07a5f",
-            },
-            "default": {
-                "amd": "#ff3b30", "intel": "#007aff", "system": "var(--accent-bg-color)",
-                "live": "#30d158", "energy": "#30d158", "perf": "#ff9500",
-            },
-        }
-
-        palette = theme_palettes.get(color, theme_palettes["default"])
+        palette = THEME_PALETTES.get(color, THEME_PALETTES["default"])
         accent = palette["accent"]
-        accent_fg = palette.get("accent_fg", "#ffffff")
-        cpu_fg = palette["cpu_fg"]
 
         root_vars = [
-            f"--cpu-badge-fg: oklab(from {cpu_fg} var(--standalone-color-oklab));",
-            f"--cpu-badge-bg: color-mix(in srgb, {cpu_fg} 12%, transparent);",
-            f"--cpu-badge-border: color-mix(in srgb, {cpu_fg} 40%, transparent);",
+            f"--cpu-badge-fg: {palette['cpu_fg']};",
+            f"--cpu-badge-bg: {palette['cpu_bg']};",
+            f"--gpu-badge-fg: {palette['gpu_fg']};",
+            f"--gpu-badge-bg: {palette['gpu_bg']};",
+            f"--thermal-badge-fg: {palette['thermal_fg']};",
+            f"--thermal-badge-bg: {palette['thermal_bg']};",
+            f"--voltage-badge-fg: {palette['voltage_fg']};",
+            f"--voltage-badge-bg: {palette['voltage_bg']};",
+            f"--live-badge-fg: {palette['live_fg']};",
+            f"--live-badge-bg: {palette['live_bg']};",
+            f"--memory-badge-fg: {palette['memory_fg']};",
+            f"--memory-badge-bg: {palette['memory_bg']};",
         ]
 
         extra_rules = []
         if color != "default" and accent:
+            accent_fg = palette.get("accent_fg", "#ffffff")
+            accent_text = palette.get("accent_text") or accent
             root_vars.extend([
                 f"--accent-bg-color: {accent};",
                 f"--accent-fg-color: {accent_fg};",
-                "--accent-color: oklab(from var(--accent-bg-color) var(--standalone-color-oklab));",
+                f"--accent-color: {accent_text};",
             ])
             extra_rules.extend([
                 ".suggested-action { background-color: var(--accent-bg-color); color: var(--accent-fg-color); }",
                 "selection { background-color: var(--accent-bg-color); color: var(--accent-fg-color); }",
             ])
 
-        tags = tag_palettes.get(color, tag_palettes["default"])
-        for t_name, t_color in tags.items():
-            if t_color == "var(--accent-bg-color)":
-                root_vars.append(f"--{t_name}-badge-fg: var(--accent-color);")
-            else:
-                root_vars.append(f"--{t_name}-badge-fg: oklab(from {t_color} var(--standalone-color-oklab));")
-            root_vars.append(f"--{t_name}-badge-bg: color-mix(in srgb, {t_color} 15%, transparent);")
-            root_vars.append(f"--{t_name}-badge-border: color-mix(in srgb, {t_color} 30%, transparent);")
-
-        css = ":root {\n    " + "\n    ".join(root_vars) + "\n}\n"
-        if extra_rules:
-            css += "\n".join(extra_rules) + "\n"
-        return css
+        return ":root {\n    " + "\n    ".join(root_vars) + "\n}\n" + "\n".join(extra_rules)
 
     def on_theme_color_changed(self, action, state) -> None:
         action.set_state(state)
@@ -428,6 +366,8 @@ class CpupowerApp(Adw.Application):
         self._refreshing = False
         if caps:
             self.cpu_caps = caps
+        else:
+            caps = self.cpu_caps or {}
 
         if self.btn_refresh:
             self.btn_refresh.set_sensitive(True)
@@ -526,29 +466,13 @@ class CpupowerApp(Adw.Application):
         preset_buttons = getattr(self, "_preset_buttons", None)
         if not preset_buttons or not caps:
             return
-        cur_gov = caps.get("current_governor", "")
-        cur_epp = caps.get("current_epp", "")
-        cur_epb = caps.get("current_epb")
-        cur_boost = caps.get("boost_active")
 
         matched = None
         for preset_key in ("power-saving", "balanced", "max-performance"):
             target = backend.get_preset_settings(preset_key, caps)
-            if not target:
-                continue
-            if target.get("governor") and cur_gov != target["governor"]:
-                continue
-            if caps.get("epp_available") and target.get("epp") and cur_gov != "performance":
-                if cur_epp != target["epp"]:
-                    continue
-            if caps.get("epb_available") and target.get("epb") is not None:
-                if cur_epb != target["epb"]:
-                    continue
-            if caps.get("boost_supported") and target.get("boost") is not None:
-                if cur_boost != target["boost"]:
-                    continue
-            matched = preset_key
-            break
+            if target and backend.matches_live_hardware(caps, target):
+                matched = preset_key
+                break
 
         for key, btn in preset_buttons.items():
             if key == matched:
@@ -650,7 +574,7 @@ class CpupowerApp(Adw.Application):
             if has_fixed:
                 row._desc_label.set_markup(
                     f"<span style='italic' size='small'>{row._default_desc} "
-                    f"<span color='#e01b24' weight='bold' size='small'>(Inactive while Fixed Frequency is set - move slider to switch)</span></span>"
+                    f"<span color='#e01b24' weight='bold' size='small'>(Inactive while Fixed Frequency is set; move slider to switch)</span></span>"
                 )
             else:
                 row._desc_label.set_markup(f"<span style='italic' size='small'>{row._default_desc}</span>")
@@ -662,7 +586,7 @@ class CpupowerApp(Adw.Application):
             if has_min_max:
                 fixed_row._desc_label.set_markup(
                     f"<span style='italic' size='small'>{fixed_row._default_desc} "
-                    f"<span color='#e01b24' weight='bold' size='small'>(Inactive while Min/Max range is set - move slider to switch)</span></span>"
+                    f"<span color='#e01b24' weight='bold' size='small'>(Inactive while Min/Max range is set; move slider to switch)</span></span>"
                 )
             else:
                 fixed_row._desc_label.set_markup(f"<span style='italic' size='small'>{fixed_row._default_desc}</span>")
@@ -722,7 +646,8 @@ class CpupowerApp(Adw.Application):
 
         self._applying = True
         self._set_actions_sensitive(False)
-        self.btn_apply.set_label("Applying…")
+        if getattr(self, "btn_apply_label", None):
+            self.btn_apply_label.set_label("Applying…")
 
         backend_path = get_backend_path()
         cmd = ["pkexec", backend_path, "--apply-user-config", temp_config_path]
@@ -778,7 +703,8 @@ class CpupowerApp(Adw.Application):
     def _on_apply_done(self, ok: bool, msg: str, settings: dict) -> bool:
         self._applying = False
         self._set_actions_sensitive(True)
-        self.btn_apply.set_label("Apply Settings")
+        if getattr(self, "btn_apply_label", None):
+            self.btn_apply_label.set_label("Apply Settings")
         self._show_toast(msg, is_error=not ok)
 
         if ok:
@@ -791,7 +717,8 @@ class CpupowerApp(Adw.Application):
     def _on_preset_applied_done(self, ok: bool, msg: str, settings: dict, save: bool = True) -> bool:
         self._applying = False
         self._set_actions_sensitive(True)
-        self.btn_apply.set_label("Apply Settings")
+        if getattr(self, "btn_apply_label", None):
+            self.btn_apply_label.set_label("Apply Settings")
         self._show_toast(msg, is_error=not ok)
 
         if ok:
@@ -924,7 +851,8 @@ class CpupowerApp(Adw.Application):
 
     def _on_custom_profile_applied(self, ok: bool, msg: str, pname: str, pdata: dict, save: bool = True) -> bool:
         self._applying = False
-        self.btn_apply.set_label("Apply Settings")
+        if getattr(self, "btn_apply_label", None):
+            self.btn_apply_label.set_label("Apply Settings")
         self._set_actions_sensitive(True)
         if ok:
             if save:
@@ -961,14 +889,14 @@ class CpupowerApp(Adw.Application):
         about.set_application_icon(APP_ID)
         about.set_version(APP_VER)
         about.set_developer_name("Marley")
-        about.set_website("https://github.com/marleylinux/cpupower-gtk")
-        about.set_issue_url("https://github.com/marleylinux/cpupower-gtk/issues")
+        about.set_website(REPO_URL)
+        about.set_issue_url(ISSUE_URL)
         about.set_license_type(Gtk.License.GPL_3_0)
         about.set_comments(
-            "A modern GTK4 / Libadwaita graphical wrapper for cpupower.\n"
-            "Manage CPU frequency scaling and governors with ease."
+            "A clean GTK4/Libadwaita graphical wrapper for cpupower.\n"
+            "Adjust CPU governors, frequency limits, boost, and energy preferences."
         )
-        about.set_developers(["Marley"])
+        about.set_developers(["Marley <warburtonmarley@proton.me>"])
         about.present(self.win)
 
     def on_startup_switch_toggled(self, switch_row, _spec) -> None:
@@ -1034,54 +962,56 @@ class CpupowerApp(Adw.Application):
         threading.Thread(target=run_reset, daemon=True).start()
 
     def _on_factory_reset_done(self, ok: bool, msg: str, svc_enabled: bool) -> bool:
-        self._resetting = False
-        self._set_actions_sensitive(True)
+        try:
+            self._set_actions_sensitive(True)
 
-        if ok:
-            self.pending_settings.clear()
-            self.applied_settings.clear()
-            self.ui_settings = {
-                "theme": "default",
-                "color_scheme": "dark",
-                "auto_switch": False,
-                "ac_profile": "",
-                "battery_profile": "",
-                "sidebar_expanded": ["Tuning"],
-            }
-            self._save_ui_settings()
+            if ok:
+                self.pending_settings.clear()
+                self.applied_settings.clear()
+                self.ui_settings = {
+                    "theme": "default",
+                    "color_scheme": "dark",
+                    "auto_switch": False,
+                    "ac_profile": "",
+                    "battery_profile": "",
+                    "sidebar_expanded": ["Tuning"],
+                }
+                self._save_ui_settings()
 
-            if hasattr(self, "reset_sidebar_expanded"):
-                self.reset_sidebar_expanded()
-            if hasattr(self, "sidebar_search") and self.sidebar_search:
-                self.sidebar_search.set_text("")
+                if hasattr(self, "reset_sidebar_expanded"):
+                    self.reset_sidebar_expanded()
+                if hasattr(self, "sidebar_search") and self.sidebar_search:
+                    self.sidebar_search.set_text("")
 
-            action = self.lookup_action("theme-color")
-            if action:
-                action.change_state(GLib.Variant.new_string("default"))
+                action = self.lookup_action("theme-color")
+                if action:
+                    action.change_state(GLib.Variant.new_string("default"))
 
-            action_scheme = self.lookup_action("color-scheme")
-            if action_scheme:
-                action_scheme.change_state(GLib.Variant.new_string("dark"))
+                action_scheme = self.lookup_action("color-scheme")
+                if action_scheme:
+                    action_scheme.change_state(GLib.Variant.new_string("dark"))
 
-            if hasattr(self, "switch_startup") and self.switch_startup:
-                self._toggling_startup = True
-                self.switch_startup.set_active(svc_enabled)
-                self._toggling_startup = False
+                if hasattr(self, "switch_startup") and self.switch_startup:
+                    self._toggling_startup = True
+                    self.switch_startup.set_active(svc_enabled)
+                    self._toggling_startup = False
 
-            if hasattr(self, "switch_auto") and self.switch_auto:
-                self.switch_auto.set_active(False)
+                if hasattr(self, "switch_auto") and self.switch_auto:
+                    self.switch_auto.set_active(False)
 
-            self._load_pending_settings_to_ui()
+                self._load_pending_settings_to_ui()
 
-            if hasattr(self, "refresh_profiles"):
-                self.refresh_profiles()
-            if hasattr(self, "update_automation_dropdowns"):
-                self.update_automation_dropdowns()
+                if hasattr(self, "refresh_profiles"):
+                    self.refresh_profiles()
+                if hasattr(self, "update_automation_dropdowns"):
+                    self.update_automation_dropdowns()
 
-            self._do_refresh_async()
-            self._show_toast("Factory reset complete. Settings reverted.", is_error=False)
-        else:
-            self._show_toast(f"Reset failed: {msg}", is_error=True)
+                self._do_refresh_async()
+                self._show_toast("Factory reset complete. Settings reverted.", is_error=False)
+            else:
+                self._show_toast(f"Reset failed: {msg}", is_error=True)
+        finally:
+            self._resetting = False
         return False
 
 

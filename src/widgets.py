@@ -9,6 +9,16 @@ log = logging.getLogger(__name__)
 _cpu_name_cache: str | None = None
 
 
+def prevent_scroll_hijack(scale: Gtk.Scale) -> None:
+    """Stop scroll wheel events from nudging a Gtk.Scale while letting the parent ScrolledWindow scroll."""
+    controllers = scale.observe_controllers()
+    for i in range(controllers.get_n_items()):
+        ctrl = controllers.get_item(i)
+        if isinstance(ctrl, Gtk.EventControllerScroll):
+            ctrl.set_propagation_phase(Gtk.PropagationPhase.NONE)
+    del controllers
+
+
 def get_cpu_name() -> str:
     """Get CPU model name from cpuinfo and format it nicely"""
     global _cpu_name_cache
@@ -80,6 +90,7 @@ def _build_monitor_card(label: str, unit: str, icon_name: str, initial_value: st
 
     name_lbl = Gtk.Label(label=label)
     name_lbl.add_css_class("monitor-name-label")
+    name_lbl.set_ellipsize(Pango.EllipsizeMode.END)
     name_lbl.set_halign(Gtk.Align.START)
     name_lbl.set_hexpand(True)
     top_row.append(name_lbl)
@@ -138,6 +149,7 @@ def _build_monitor_card_with_bar(
 
     name_lbl = Gtk.Label(label=label)
     name_lbl.add_css_class("monitor-name-label")
+    name_lbl.set_ellipsize(Pango.EllipsizeMode.END)
     name_lbl.set_halign(Gtk.Align.START)
     name_lbl.set_hexpand(True)
     top_row.append(name_lbl)
@@ -188,7 +200,7 @@ def _build_monitor_card_with_bar(
             card._bar.remove_css_class("high")
             card._bar.add_css_class(_bar_class(frac))
         else:
-            card._val_lbl.set_text("N/A")
+            card._val_lbl.set_text("—")
             card._bar.set_fraction(0.0)
 
     card.update_val = update_val
@@ -210,6 +222,7 @@ def _build_frequency_card(label: str, icon_name: str, current_val: float | None)
 
     name_lbl = Gtk.Label(label=label)
     name_lbl.add_css_class("monitor-name-label")
+    name_lbl.set_ellipsize(Pango.EllipsizeMode.END)
     name_lbl.set_halign(Gtk.Align.START)
     name_lbl.set_hexpand(True)
     top_row.append(name_lbl)

@@ -84,7 +84,7 @@ def is_service_enabled() -> bool:
             ["systemctl", "is-enabled", "cpupower.service"],
             capture_output=True, text=True
         )
-        return "enabled" in res.stdout.strip()
+        return res.stdout.strip() in ("enabled", "enabled-runtime")
     except Exception:
         return False
 

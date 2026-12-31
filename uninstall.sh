@@ -31,17 +31,17 @@ rm -f /usr/lib/systemd/system-sleep/cpupower-gtk
 # clean up legacy service if present
 if [ -f /usr/lib/systemd/system/cpupower-gtk-apply.service ]; then
     echo "  -> Removing legacy systemd service..."
-    systemctl disable cpupower-gtk-apply.service 2>/dev/null || true
+    systemctl disable --now cpupower-gtk-apply.service 2>/dev/null || true
     rm -f /usr/lib/systemd/system/cpupower-gtk-apply.service
 fi
 
 # clean up legacy sudoers file if present
 if [ -f /etc/sudoers.d/cpupower-gtk ]; then
-    echo "  -> Removing legacy sudoers drop-in..."
+    echo "  -> Removing legacy sudoers config..."
     rm -f /etc/sudoers.d/cpupower-gtk
 fi
 
-systemctl daemon-reload
+systemctl daemon-reload 2>/dev/null || true
 
 # remove polkit policy
 echo "  -> Removing Polkit policy..."

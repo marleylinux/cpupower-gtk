@@ -2,12 +2,13 @@
 import os
 import logging
 from gi.repository import Gtk, Adw, Pango
-from constants import APP_VER, RESERVED_PROFILE_NAMES
+from constants import APP_VER, REPO_URL, RESERVED_PROFILE_NAMES
 
 
 from widgets import (
     get_cpu_name,
     format_freq,
+    prevent_scroll_hijack,
     _build_section_header,
     _build_monitor_card,
     _build_monitor_card_with_bar,
@@ -21,7 +22,9 @@ log = logging.getLogger(__name__)
 
 def _add_row_icon(row: Adw.ActionRow, icon_name: str) -> None:
     """Attach a symbolic icon as a row prefix (replaces deprecated ActionRow.set_icon_name)."""
-    row.add_prefix(Gtk.Image.new_from_icon_name(icon_name))
+    icon = Gtk.Image.new_from_icon_name(icon_name)
+    icon.set_valign(Gtk.Align.CENTER)
+    row.add_prefix(icon)
 
 
 def build_dependency_missing_page(app) -> Adw.ToolbarView:
@@ -41,7 +44,7 @@ def build_dependency_missing_page(app) -> Adw.ToolbarView:
     status.set_title("cpupower Not Found")
     status.set_description(
         "The core dependency 'cpupower' is missing from your system.\n\n"
-        "cpupower-gtk is a graphical wrapper and requires the command-line tool to function.\n\n"
+        "cpupower-gtk is a graphical wrapper and requires the command line tool to function.\n\n"
         "Please install it using your package manager:\n"
         "  • Arch Linux: sudo pacman -S cpupower\n"
         "  • Ubuntu/Debian: sudo apt install linux-tools-generic\n"
@@ -158,7 +161,6 @@ def _make_page_scaffold(name: str, title: str) -> tuple[Gtk.ScrolledWindow, Gtk.
     scrolled = Gtk.ScrolledWindow()
     scrolled.set_vexpand(True)
     scrolled.set_name(name)
-    scrolled.get_title = lambda: title
     clamp = Adw.Clamp()
     clamp.set_maximum_size(1000)
     clamp.set_margin_top(24)
@@ -269,7 +271,7 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
 
     app.card_avg_freq = _build_monitor_card_with_bar("Average Speed", "GHz", "system-run-symbolic", max_limit, "Live", "tag-live", decimals=2)
     app.card_avg_load = _build_monitor_card_with_bar("Average Load", "%", "system-run-symbolic", 100.0, "Live", "tag-live")
-    app.card_temp = _build_monitor_card_with_bar("CPU Temp", "°C", "display-brightness-symbolic", 100.0, "Live", "tag-live")
+    app.card_temp = _build_monitor_card_with_bar("CPU Temp", "°C", "weather-clear-symbolic", 100.0, "Live", "tag-live")
 
     live_cards = [app.card_avg_freq, app.card_avg_load, app.card_temp]
     _layout_grid_cards(live_grid, live_cards)
@@ -302,7 +304,7 @@ def _build_dashboard_page(app) -> Gtk.ScrolledWindow:
 
         card_cppc_max = _build_monitor_card("Highest Performance", "", "media-flash-symbolic", cppc_data.get("highest_perf", "—"), "AMD", "tag-amd")
         card_cppc_nom = _build_monitor_card("Hardware Max Freq", "", "media-flash-symbolic", cppc_data.get("max_freq", "—"), "AMD", "tag-amd")
-        card_cppc_min_freq = _build_monitor_card("Lowest Non-linear Speed", "", "thunderbolt-symbolic", cppc_data.get("lowest_nonlinear_freq", "—"), "AMD", "tag-amd")
+        card_cppc_min_freq = _build_monitor_card("Lowest Nonlinear Speed", "", "thunderbolt-symbolic", cppc_data.get("lowest_nonlinear_freq", "—"), "AMD", "tag-amd")
 
         _layout_grid_cards(cppc_grid, [card_cppc_max, card_cppc_nom, card_cppc_min_freq])
         
@@ -374,7 +376,7 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
     main_box.append(_build_section_header("Tune CPU Governor & Limits", "preferences-system-symbolic"))
 
     grp_tune = Adw.PreferencesGroup()
-    grp_tune.set_description("Configure CPU frequency ranges and energy-efficiency behaviors")
+    grp_tune.set_description("Configure CPU frequency ranges and energy efficiency behaviors")
 
     # Governor Dropdown Row
     gov_row = Adw.ComboRow()
@@ -406,13 +408,13 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
         epp_title = "AMD Energy Performance Preference (EPP)"
         epp_subtitle = (
             "Hint sent to AMD P-State firmware controlling the "
-            "energy/performance balance for hardware-autonomous scaling"
+            "energy/performance balance for hardware autonomous scaling"
         )
     else:
         epp_title = "Intel Energy Performance Preference (HWP)"
         epp_subtitle = (
             "Hint sent to Intel HWP firmware controlling the "
-            "energy/performance balance for hardware-autonomous scaling"
+            "energy/performance balance for hardware autonomous scaling"
         )
 
     epp_row = Adw.ComboRow()
@@ -487,10 +489,7 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
         epb_scale.set_size_request(200, -1)
         epb_scale.set_valign(Gtk.Align.CENTER)
 
-        epb_scroll = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.BOTH_AXES)
-        epb_scroll.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        epb_scroll.connect("scroll", lambda *args: True)
-        epb_scale.add_controller(epb_scroll)
+        prevent_scroll_hijack(epb_scale)
 
         epb_action_row.add_suffix(epb_scale)
         app.settings_epb_scale = epb_scale
@@ -529,7 +528,7 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
     )
 
     switch_auto = Adw.SwitchRow()
-    switch_auto.set_title("Auto-switch profiles on power change")
+    switch_auto.set_title("Auto switch profiles on power change")
     switch_auto.set_subtitle("Automatically switch profiles when AC charger is plugged in or disconnected")
     _add_row_icon(switch_auto, "media-playlist-shuffle-symbolic")
     switch_auto.set_active(app.ui_settings.get("auto_switch", False))
@@ -558,7 +557,7 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
         try:
             profiles = list(sorted(settings.load_profiles().keys()))
             options = [
-                "No Auto-Switch (Keep Saved)",
+                "No Auto Switch (Keep Saved)",
                 "Power Saving Preset",
                 "Balanced Preset",
                 "Max Performance Preset",
@@ -602,13 +601,15 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
 
     def on_auto_switch_toggled(switch_row, _spec):
         active = switch_row.get_active()
-        app.ui_settings["auto_switch"] = active
-        app._save_ui_settings()
         ac_row.set_sensitive(active)
         bat_row.set_sensitive(active)
+        if getattr(app, "_resetting", False):
+            return
+        app.ui_settings["auto_switch"] = active
+        app._save_ui_settings()
 
     def on_ac_selected(row, _spec):
-        if updating_automation:
+        if updating_automation or getattr(app, "_resetting", False):
             return
         idx = row.get_selected()
         if hasattr(row, "_option_keys") and idx < len(row._option_keys):
@@ -616,7 +617,7 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
             app._save_ui_settings()
 
     def on_bat_selected(row, _spec):
-        if updating_automation:
+        if updating_automation or getattr(app, "_resetting", False):
             return
         idx = row.get_selected()
         if hasattr(row, "_option_keys") and idx < len(row._option_keys):
@@ -661,19 +662,19 @@ def _build_settings_page(app) -> Gtk.ScrolledWindow:
     row_author = Adw.ActionRow()
     row_author.set_title("Developer")
     row_author.set_subtitle("Marley (marleylinux)")
-    _add_row_icon(row_author, "avatar-default-symbolic")
+    _add_row_icon(row_author, "user-info-symbolic")
     group_about.add(row_author)
 
     row_repo = Adw.ActionRow()
     row_repo.set_title("Repository")
-    row_repo.set_subtitle("https://github.com/marleylinux/cpupower-gtk")
+    row_repo.set_subtitle(REPO_URL)
     _add_row_icon(row_repo, "network-server-symbolic")
 
     btn_link = Gtk.Button(icon_name="document-open-symbolic")
     btn_link.add_css_class("flat")
     btn_link.set_tooltip_text("Open GitHub Repo")
     btn_link.set_valign(Gtk.Align.CENTER)
-    btn_link.connect("clicked", lambda _b: Gtk.UriLauncher.new("https://github.com/marleylinux/cpupower-gtk").launch(app.win, None, None))
+    btn_link.connect("clicked", lambda _b: Gtk.UriLauncher.new(REPO_URL).launch(app.win, None, None))
     row_repo.add_suffix(btn_link)
     group_about.add(row_repo)
 
@@ -749,6 +750,7 @@ def _build_profiles_page(app) -> Gtk.ScrolledWindow:
             empty_row = Adw.ActionRow()
             empty_row.set_title("No custom profiles saved yet")
             empty_row.set_subtitle("Name and save your active configurations above")
+            empty_row.set_sensitive(False)
             list_box.append(empty_row)
             return
 
@@ -771,6 +773,9 @@ def _build_profiles_page(app) -> Gtk.ScrolledWindow:
                 pdesc += " | Boost: On" if pdata["boost"] else " | Boost: Off"
             row.set_subtitle(pdesc)
 
+            btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            btn_box.set_valign(Gtk.Align.CENTER)
+
             btn_apply = Gtk.Button(icon_name="object-select-symbolic")
             btn_apply.add_css_class("flat")
             btn_apply.set_tooltip_text(f"Apply '{name}' profile")
@@ -780,7 +785,7 @@ def _build_profiles_page(app) -> Gtk.ScrolledWindow:
                 app.on_apply_custom_profile(pname)
 
             btn_apply.connect("clicked", on_apply_prof)
-            row.add_suffix(btn_apply)
+            btn_box.append(btn_apply)
 
             btn_del = Gtk.Button(icon_name="user-trash-symbolic")
             btn_del.add_css_class("flat")
@@ -799,7 +804,8 @@ def _build_profiles_page(app) -> Gtk.ScrolledWindow:
                         app.update_automation_dropdowns()
 
             btn_del.connect("clicked", on_del_prof)
-            row.add_suffix(btn_del)
+            btn_box.append(btn_del)
+            row.add_suffix(btn_box)
             
             list_box.append(row)
 
@@ -873,6 +879,8 @@ def _build_freq_slider_row(app, title, desc, param_key, lo, hi, current_live_val
 
     desc_label = Gtk.Label(xalign=0)
     desc_label.set_markup(f"<span style='italic' size='small'>{desc}</span>")
+    desc_label.set_wrap(True)
+    desc_label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
     desc_label.add_css_class("slider-row-desc")
     text_box.append(desc_label)
     top_box.append(text_box)
@@ -885,10 +893,10 @@ def _build_freq_slider_row(app, title, desc, param_key, lo, hi, current_live_val
     cur_badge.set_valign(Gtk.Align.CENTER)
     top_box.append(cur_badge)
 
-    # Clear button — removes this param from pending, reverts to Auto
+    # Clear button removes this param from pending and reverts to Auto
     btn_clear = Gtk.Button(icon_name="edit-clear-symbolic")
     btn_clear.add_css_class("flat")
-    btn_clear.set_tooltip_text("Clear - revert this limit to Auto (hardware default)")
+    btn_clear.set_tooltip_text("Clear and revert this limit to Auto (hardware default)")
     btn_clear.set_valign(Gtk.Align.CENTER)
     top_box.append(btn_clear)
     main_box.append(top_box)
@@ -907,22 +915,17 @@ def _build_freq_slider_row(app, title, desc, param_key, lo, hi, current_live_val
 
     adj = Gtk.Adjustment(
         value=init_val, lower=lo, upper=hi,
-        step_increment=100.0, page_increment=500.0, page_size=0,
+        step_increment=50.0, page_increment=500.0, page_size=0,
     )
     slider = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=adj)
     slider.set_hexpand(True)
     slider.set_valign(Gtk.Align.CENTER)
     slider.set_draw_value(False)
     slider.set_round_digits(0)
-
-    # Block scroll-wheel from accidentally nudging sliders
-    scroll_controller = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.BOTH_AXES)
-    scroll_controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-    scroll_controller.connect("scroll", lambda *args: True)
-    slider.add_controller(scroll_controller)
+    prevent_scroll_hijack(slider)
 
     def adjust_slider(direction: int, steps: int):
-        delta = 100.0 * steps
+        delta = 50.0 * steps
         a = slider.get_adjustment()
         slider.set_value(max(a.get_lower(), min(a.get_upper(), slider.get_value() + direction * delta)))
 
@@ -938,6 +941,7 @@ def _build_freq_slider_row(app, title, desc, param_key, lo, hi, current_live_val
     btn_minus.add_css_class("circular")
     btn_minus.add_css_class("flat")
     btn_minus.add_css_class("adj-btn")
+    btn_minus.set_tooltip_text("−50 MHz")
     btn_minus.set_valign(Gtk.Align.CENTER)
     btn_minus.connect("clicked", lambda _b: adjust_slider(-1, 1))
 
@@ -945,13 +949,14 @@ def _build_freq_slider_row(app, title, desc, param_key, lo, hi, current_live_val
     btn_plus.add_css_class("circular")
     btn_plus.add_css_class("flat")
     btn_plus.add_css_class("adj-btn")
+    btn_plus.set_tooltip_text("+50 MHz")
     btn_plus.set_valign(Gtk.Align.CENTER)
     btn_plus.connect("clicked", lambda _b: adjust_slider(1, 1))
 
-    btn_minus_500 = make_step_btn("−500", -1, 5, "−500 MHz")
-    btn_minus_100 = make_step_btn("−100", -1, 1, "−100 MHz")
-    btn_plus_100  = make_step_btn("+100",  1, 1, "+100 MHz")
-    btn_plus_500  = make_step_btn("+500",  1, 5, "+500 MHz")
+    btn_minus_500 = make_step_btn("−500", -1, 10, "−500 MHz")
+    btn_minus_100 = make_step_btn("−100", -1, 2, "−100 MHz")
+    btn_plus_100  = make_step_btn("+100",  1, 2, "+100 MHz")
+    btn_plus_500  = make_step_btn("+500",  1, 10, "+500 MHz")
 
     target_badge = Gtk.Label()
     target_badge.add_css_class("target-badge")

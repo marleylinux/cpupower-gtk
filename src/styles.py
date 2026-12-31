@@ -4,45 +4,37 @@ CSS = """
 :root {
     --semantic-green: #30d158;
     --semantic-yellow: #ffd60a;
-    --semantic-red: #ff3b30;
-    --warning-red: #e01b24;
+    --semantic-red: #ed1c24;
+    --warning-red: #ed1c24;
 
-    /* Contrast-safe foreground variants (auto-adapt in light and dark mode) */
-    --semantic-green-fg: oklab(from var(--semantic-green) var(--standalone-color-oklab));
-    --semantic-yellow-fg: oklab(from var(--semantic-yellow) var(--standalone-color-oklab));
-    --semantic-red-fg: oklab(from var(--semantic-red) var(--standalone-color-oklab));
-    --warning-red-fg: oklab(from var(--warning-red) var(--standalone-color-oklab));
+    --semantic-green-fg: #30d158;
+    --semantic-yellow-fg: #ffd60a;
+    --semantic-red-fg: #ed1c24;
+    --warning-red-fg: #ed1c24;
 
     --cpupower-sidebar-bg: color-mix(in srgb, var(--window-bg-color) 98%, var(--window-fg-color));
 
-    /* Default badge palette fallbacks */
-    --cpu-badge-fg: oklab(from #4cc9f0 var(--standalone-color-oklab));
-    --cpu-badge-bg: color-mix(in srgb, #4cc9f0 12%, transparent);
-    --cpu-badge-border: color-mix(in srgb, #4cc9f0 40%, transparent);
+    /* Default semantic badge fallbacks */
+    --cpu-badge-fg: #4cc9f0;
+    --cpu-badge-bg: rgba(76, 201, 240, 0.14);
+    --gpu-badge-fg: #c77dff;
+    --gpu-badge-bg: rgba(199, 125, 255, 0.14);
+    --thermal-badge-fg: #ff9f0a;
+    --thermal-badge-bg: rgba(255, 159, 10, 0.14);
+    --voltage-badge-fg: #ffd60a;
+    --voltage-badge-bg: rgba(255, 214, 10, 0.14);
+    --live-badge-fg: #30d158;
+    --live-badge-bg: rgba(48, 209, 88, 0.14);
+    --memory-badge-fg: #5ac8fa;
+    --memory-badge-bg: rgba(90, 200, 250, 0.14);
 
-    --amd-badge-fg: oklab(from #ff3b30 var(--standalone-color-oklab));
-    --amd-badge-bg: color-mix(in srgb, #ff3b30 15%, transparent);
-    --amd-badge-border: color-mix(in srgb, #ff3b30 30%, transparent);
+    --amd-badge-fg: #ed1c24;
+    --amd-badge-bg: rgba(237, 28, 36, 0.14);
+    --amd-badge-border: rgba(237, 28, 36, 0.40);
 
-    --intel-badge-fg: oklab(from #007aff var(--standalone-color-oklab));
-    --intel-badge-bg: color-mix(in srgb, #007aff 15%, transparent);
-    --intel-badge-border: color-mix(in srgb, #007aff 30%, transparent);
-
-    --system-badge-fg: var(--accent-color);
-    --system-badge-bg: color-mix(in srgb, var(--accent-bg-color) 15%, transparent);
-    --system-badge-border: color-mix(in srgb, var(--accent-bg-color) 30%, transparent);
-
-    --live-badge-fg: var(--semantic-green-fg);
-    --live-badge-bg: color-mix(in srgb, var(--semantic-green) 15%, transparent);
-    --live-badge-border: color-mix(in srgb, var(--semantic-green) 30%, transparent);
-
-    --energy-badge-fg: var(--semantic-green-fg);
-    --energy-badge-bg: color-mix(in srgb, var(--semantic-green) 15%, transparent);
-    --energy-badge-border: color-mix(in srgb, var(--semantic-green) 30%, transparent);
-
-    --perf-badge-fg: oklab(from #ff9500 var(--standalone-color-oklab));
-    --perf-badge-bg: color-mix(in srgb, #ff9500 15%, transparent);
-    --perf-badge-border: color-mix(in srgb, #ff9500 30%, transparent);
+    --intel-badge-fg: #1e90ff;
+    --intel-badge-bg: rgba(0, 113, 197, 0.16);
+    --intel-badge-border: rgba(0, 113, 197, 0.40);
 }
 
 /* ─── Window & Background ─────────────────────────────────── */
@@ -297,41 +289,40 @@ progressbar.usage-bar.high progress {
 
 /* ─── Setting Tags ────────────────────────────────────────── */
 .tag-energy {
-    background-color: var(--energy-badge-bg);
-    color: var(--energy-badge-fg);
-    border: 1px solid var(--energy-badge-border);
-    border-radius: 6px;
-    padding: 3px 8px;
-    font-size: 11px;
-    font-weight: 900;
+    background-color: var(--live-badge-bg);
+    color: var(--live-badge-fg);
+    border: 1px solid color-mix(in srgb, var(--live-badge-fg) 40%, transparent);
+    border-radius: 8px;
+    padding: 2px 6px;
+    font-size: 9.5px;
+    font-weight: bold;
 }
 
 .tag-performance {
-    background-color: var(--perf-badge-bg);
-    color: var(--perf-badge-fg);
-    border: 1px solid var(--perf-badge-border);
-    border-radius: 6px;
-    padding: 3px 8px;
-    font-size: 11px;
-    font-weight: 900;
+    background-color: var(--voltage-badge-bg);
+    color: var(--voltage-badge-fg);
+    border: 1px solid color-mix(in srgb, var(--voltage-badge-fg) 40%, transparent);
+    border-radius: 8px;
+    padding: 2px 6px;
+    font-size: 9.5px;
+    font-weight: bold;
 }
 
 .tag-system {
-    background-color: var(--system-badge-bg);
-    color: var(--system-badge-fg);
-    border: 1px solid var(--system-badge-border);
-    border-radius: 6px;
-    padding: 3px 8px;
-    font-size: 11px;
-    font-weight: 900;
+    background-color: var(--cpu-badge-bg);
+    color: var(--cpu-badge-fg);
+    border: 1px solid color-mix(in srgb, var(--cpu-badge-fg) 40%, transparent);
+    border-radius: 8px;
+    padding: 2px 6px;
+    font-size: 9.5px;
+    font-weight: bold;
 }
 
 .monitor-tag-badge {
-    font-size: 10px;
-    font-weight: 900;
-    border-radius: 6px;
-    padding: 3px 8px;
-    text-transform: uppercase;
+    font-size: 9.5px;
+    font-weight: bold;
+    border-radius: 8px;
+    padding: 2px 6px;
 }
 
 .tag-amd {
@@ -349,7 +340,7 @@ progressbar.usage-bar.high progress {
 .tag-live {
     background-color: var(--live-badge-bg);
     color: var(--live-badge-fg);
-    border: 1px solid var(--live-badge-border);
+    border: 1px solid color-mix(in srgb, var(--live-badge-fg) 40%, transparent);
 }
 
 /* ─── Preset Buttons (Bottom Action Bar) ──────────────────── */
@@ -417,7 +408,7 @@ progressbar.usage-bar.high progress {
     background-color: var(--accent-bg-color);
     color: var(--accent-fg-color);
     border-radius: 28px;
-    padding: 10px 40px;
+    padding: 10px 32px;
     font-weight: 900;
     font-size: 15px;
     min-height: 48px;
@@ -467,7 +458,14 @@ progressbar.usage-bar.high progress {
 
 .sidebar-nav-btn:hover,
 .sidebar-cat-btn:hover {
-    background-color: color-mix(in srgb, var(--window-fg-color) 5%, transparent);
+    background-color: color-mix(in srgb, var(--accent-bg-color) 9%, transparent);
+    color: var(--accent-color);
+}
+
+.sidebar-nav-btn:hover .sidebar-row-icon,
+.sidebar-cat-btn:hover .sidebar-cat-icon {
+    color: var(--accent-color);
+    opacity: 1.0;
 }
 
 .sidebar-nav-btn.active {
@@ -546,7 +544,13 @@ progressbar.usage-bar.high progress {
 }
 
 .sidebar-pinned-btn:hover {
-    background-color: color-mix(in srgb, var(--window-fg-color) 5%, transparent);
+    background-color: color-mix(in srgb, var(--accent-bg-color) 9%, transparent);
+    color: var(--accent-color);
+}
+
+.sidebar-pinned-btn:hover .sidebar-row-icon {
+    color: var(--accent-color);
+    opacity: 1.0;
 }
 
 .sidebar-pinned-btn.active {
@@ -555,6 +559,17 @@ progressbar.usage-bar.high progress {
 }
 
 .sidebar-pinned-btn.active .sidebar-row-icon {
+    color: var(--accent-color);
+    opacity: 1.0;
+}
+
+.sidebar-pinned-btn.search-match {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 16%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-bg-color) 42%, transparent);
+    color: var(--accent-color);
+}
+
+.sidebar-pinned-btn.search-match .sidebar-row-icon {
     color: var(--accent-color);
     opacity: 1.0;
 }
@@ -637,7 +652,7 @@ progressbar.usage-bar.high progress {
 .cpu-badge {
     background-color: var(--cpu-badge-bg);
     color: var(--cpu-badge-fg);
-    border: 1px solid var(--cpu-badge-border);
+    border: 1px solid color-mix(in srgb, var(--cpu-badge-fg) 40%, transparent);
     border-radius: 10px;
     padding: 4px 10px;
     font-size: 11px;
